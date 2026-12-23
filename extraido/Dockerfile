@@ -5,7 +5,7 @@ RUN cat > server.js <<'EOF'
 const http=require('http'),fs=require('fs'),path=require('path'),zlib=require('zlib'),crypto=require('crypto');
 const PORT=process.env.PORT||3000;
 const rooms=new Map(),tours=new Map(),ranking={};let queue=[];
-const CHARS=['imperatriz','maik','mathrussa','murix','renee','neitan'];
+const CHARS=['imperatriz','maik','mathrussa','murix','renee','neitan','caos'];
 const DMG={lp:4,hp:9,lk:5,hk:11,special:16,sweep:8,freeze:8,kiss:22,kissBlock:2,rain:7,rainBlock:1,garden:14};
 const code6=()=>crypto.randomBytes(3).toString('hex').toUpperCase();
 const now=()=>Date.now();
