@@ -1,0 +1,1 @@
+{"engines":{"node":">=18"},"name":"queen-of-fadas","private":true,"scripts":{"start":"node server.js"}}
