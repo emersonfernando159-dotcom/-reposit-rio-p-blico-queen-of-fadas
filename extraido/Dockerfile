@@ -126,21 +126,58 @@ function pairRound(t,names){const list=[...names];
    if(!b){t.matches.push({round:t.round,a,b:null,code:null,winner:a})}
    else{const r=newRoom([{name:a},{name:b}]);r.phase='select';
      t.matches.push({round:t.round,a,b,code:r.code,winner:null})}}}
+
+// --- Carrega o jogo uma vez, na subida, escolhendo só um conjunto COMPLETO de partes.
+// Partes novas: jogo-<versao>-p<total>-<indice>.txt (ex.: jogo-v601-p6-00.txt).
+// Durante uploads um a um no GitHub, conjuntos incompletos são ignorados e o
+// conjunto completo anterior continua no ar (sem fundo escuro por mistura).
+// Sem conjunto novo completo, cai para o formato antigo jogo-parteNN.txt.
+function loadHtml(){
+ const files=fs.readdirSync(__dirname);
+ const groups=new Map();
+ for(const f of files){
+  const m=f.match(/^jogo-(.+)-p(\d+)-(\d+)\.txt$/);
+  if(!m)continue;
+  const key=m[1]+'|'+m[2];
+  if(!groups.has(key))groups.set(key,{version:m[1],total:+m[2],parts:new Map()});
+  groups.get(key).parts.set(+m[3],f);
+ }
+ const candidates=[...groups.values()]
+  .filter(g=>g.parts.size===g.total&&[...Array(g.total).keys()].every(i=>g.parts.has(i)))
+  .sort((a,b)=>b.version.localeCompare(a.version));
+ const legacy=files.filter(f=>/^jogo-parte\d+\.txt$/.test(f)).sort();
+ if(legacy.length)candidates.push({version:'legacy',total:legacy.length,
+   parts:new Map(legacy.map((f,i)=>[i,f]))});
+ for(const g of candidates){
+  const html=Buffer.concat([...Array(g.total).keys()]
+    .map(i=>fs.readFileSync(path.join(__dirname,g.parts.get(i)))));
+  const tail=html.subarray(html.length-64).toString('utf8').trimEnd();
+  if(tail.endsWith('</html>')&&html.includes('Queen of Fadas')){
+   console.log('Jogo carregado:',g.version,g.total,'partes',html.length,'bytes');
+   return{html,version:g.version,parts:g.total};
+  }
+  console.error('Conjunto rejeitado (incompleto/misturado):',g.version);
+ }
+ throw Error('Nenhum conjunto completo de partes do jogo encontrado.');
+}
+const _loaded=loadHtml();
+const HTML=_loaded.html,HTML_VERSION=_loaded.version,HTML_PARTS=_loaded.parts;
+const HTML_MD5=crypto.createHash('md5').update(HTML).digest('hex');
+const HTML_ETAG='"'+HTML_MD5+'"';
+const HTML_GZ=zlib.gzipSync(HTML);
+console.log('HTML md5',HTML_MD5,'gzip',HTML_GZ.length,'bytes');
 http.createServer(async(req,res)=>{
  const u=new URL(req.url,'http://x'),p=u.pathname;
- if(p==='/health')return json(res,{ok:true,rooms:rooms.size,tournaments:tours.size});
+ if(p==='/health')return json(res,{ok:true,version:HTML_VERSION,bytes:HTML.length,md5:HTML_MD5,parts:HTML_PARTS,rooms:rooms.size,tournaments:tours.size});
  if(p==='/api/ranking')return json(res,actions.ranking());
  const m=p.match(/^\/api\/(\w+)$/);
  if(req.method==='POST'&&m&&actions[m[1]]){try{return json(res,actions[m[1]](await body(req)))}
    catch(e){return json(res,{error:e.message||'Erro no servidor.'},400)}}
- if(!global._html){const parts=fs.readdirSync(__dirname).filter(f=>f.startsWith('jogo-parte')).sort();
-   if(parts.length)global._html=Buffer.concat(parts.map(f=>fs.readFileSync(path.join(__dirname,f))));
-   else global._html=fs.readFileSync(path.join(__dirname,'public','index.html'));
-   global._gz=zlib.gzipSync(global._html)}
+ if(req.headers['if-none-match']===HTML_ETAG){res.writeHead(304,{'ETag':HTML_ETAG,'Cache-Control':'no-cache'});return res.end()}
  if((req.headers['accept-encoding']||'').includes('gzip')){
-   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Encoding':'gzip','Cache-Control':'public, max-age=3600'});
-   res.end(global._gz)}
- else{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(global._html)}
+   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Encoding':'gzip','Cache-Control':'no-cache','ETag':HTML_ETAG});
+   res.end(HTML_GZ)}
+ else{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache','ETag':HTML_ETAG});res.end(HTML)}
 }).listen(PORT,()=>console.log('Queen of Fadas online em',PORT));
 
 EOF
