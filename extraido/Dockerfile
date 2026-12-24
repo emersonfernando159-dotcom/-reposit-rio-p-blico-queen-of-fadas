@@ -2,183 +2,1657 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-const http=require('http'),fs=require('fs'),path=require('path'),zlib=require('zlib'),crypto=require('crypto');
-const PORT=process.env.PORT||3000;
-const rooms=new Map(),tours=new Map(),ranking={};let queue=[];
-const CHARS=['imperatriz','maik','mathrussa','murix','renee','neitan','caos'];
-const DMG={lp:4,hp:9,lk:5,hk:11,special:16,sweep:8,freeze:8,kiss:22,kissBlock:2,rain:7,rainBlock:1,garden:14};
-const code6=()=>crypto.randomBytes(3).toString('hex').toUpperCase();
-const now=()=>Date.now();
-const json=(res,o,c=200)=>{res.writeHead(c,{'Content-Type':'application/json'});res.end(JSON.stringify(o))};
-const body=req=>new Promise(r=>{let d='';req.on('data',c=>d+=c);req.on('end',()=>{try{r(JSON.parse(d||'{}'))}catch{r({})}})});
-function newRoom(players){let c;do{c=code6()}while(rooms.has(c));
- const r={code:c,players:players.map(p=>({id:p.id||null,name:String(p.name||'Jogador').slice(0,18),char:null,lastSeen:now()})),
- phase:'lobby',hp:[100,100],meter:[0,0],wins:[0,0],snap:[null,null],frozenUntil:[0,0],round:1,roundWinner:null,
- winner:null,endReason:null,roundStartAt:0,phaseUntil:0,rematch:[false,false],ranked:false,created:now()};
- rooms.set(c,r);return r}
-function view(r,pid){let you=r.players.findIndex(p=>p.id&&p.id===pid);if(you<0)you=0;
- return{code:r.code,you,players:r.players.map(p=>({name:p.name,char:p.char})),phase:r.phase,hp:r.hp,meter:r.meter,
- wins:r.wins,snap:r.snap,frozenUntil:r.frozenUntil,round:r.round,roundWinner:r.roundWinner,winner:r.winner,
- endReason:r.endReason,roundStartAt:r.roundStartAt,rematch:r.rematch,serverNow:now()}}
-function record(r){if(r.ranked||r.winner==null)return;r.ranked=true;
- const w=r.players[r.winner].char,l=r.players[1-r.winner].char;if(!w||!l)return;
- for(const[n,win]of[[w,1],[l,0]]){ranking[n]=ranking[n]||{wins:0,games:0};ranking[n].games++;ranking[n].wins+=win}}
-function startRound(r,delay){r.phase='fight';r.hp=[100,100];r.snap=[null,null];r.frozenUntil=[0,0];
- r.roundWinner=null;r.endReason=null;r.roundStartAt=now()+(delay==null?2600:delay)}
-function endRound(r,w,reason){r.wins[w]++;r.roundWinner=w;r.endReason=reason;
- if(r.wins[w]>=2){r.phase='finished';r.winner=w;record(r)}else{r.phase='round_end';r.phaseUntil=now()+4500}}
-function tick(r){const t=now();
- if(r.phase==='round_end'&&t>=r.phaseUntil){r.round++;startRound(r,1800)}
- if(r.phase==='fight'&&r.roundStartAt&&t>r.roundStartAt+60000&&r.players.length>1)
-   endRound(r,r.hp[0]>=r.hp[1]?0:1,'time');
- if((r.phase==='fight'||r.phase==='round_end')&&r.players.length>1){
-   for(let i=0;i<2;i++){const p=r.players[i],o=r.players[1-i];
-     if(p.id&&t-p.lastSeen>20000&&t-o.lastSeen<20000){r.phase='finished';r.winner=1-i;r.endReason='disconnect';record(r);break}}}}
-function getRoom(code){const r=rooms.get(String(code||'').toUpperCase());if(r)tick(r);return r}
-function applyHits(r,idx,hits){if(r.phase!=='fight'||!Array.isArray(hits))return;const foe=1-idx;
- for(const h of hits.slice(0,6)){const type=h&&h.type;if(!(type in DMG))continue;
-  if(type==='kiss'||type==='rain'||type==='garden')r.meter[idx]=Math.max(0,r.meter[idx]-100);
-  const blocked=!!(r.snap[foe]&&r.snap[foe].block)&&type!=='kissBlock'&&type!=='rainBlock';
-  let dmg=DMG[type];if(blocked)dmg=Math.max(1,Math.ceil(dmg*0.1));
-  if(blocked)dmg=Math.min(dmg,Math.max(0,r.hp[foe]-1));
-  r.hp[foe]=Math.max(0,r.hp[foe]-dmg);
-  r.meter[idx]=Math.min(500,r.meter[idx]+DMG[type]*(blocked?0.8:1.5));
-  r.meter[foe]=Math.min(500,r.meter[foe]+DMG[type]*(blocked?1.2:0.95));
-  if(type==='freeze'&&!blocked)r.frozenUntil[foe]=now()+3000;
-  if(r.hp[foe]<=0){endRound(r,idx,'ko');break}}}
-const actions={
- createRoom:b=>view(newRoom([{id:b.playerId,name:b.name}]),b.playerId),
- joinRoom:b=>{const r=getRoom(b.code);if(!r)throw Error('Sala não encontrada. Confira o código.');
-   let p=r.players.find(p=>p.id===b.playerId);
-   if(!p)p=r.players.find(p=>!p.id&&p.name===String(b.name||'').slice(0,18));
-   if(p){p.id=b.playerId;p.lastSeen=now()}
-   else if(r.players.length<2)r.players.push({id:b.playerId,name:String(b.name||'Jogador').slice(0,18),char:null,lastSeen:now()});
-   else throw Error('Essa sala já está cheia.');
-   if(r.phase==='lobby'&&r.players.length>1)r.phase='select';
-   return view(r,b.playerId)},
- getRoom:b=>{const r=getRoom(b.code);if(!r)throw Error('Sala não encontrada.');
-   const p=r.players.find(p=>p.id===b.playerId);if(p)p.lastSeen=now();tick(r);return view(r,b.playerId)},
- leaveRoom:b=>{const r=getRoom(b.code);if(!r)return{ok:true};
-   const i=r.players.findIndex(p=>p.id===b.playerId);
-   if(i>=0&&(r.phase==='fight'||r.phase==='round_end')&&r.players.length>1){
-     r.phase='finished';r.winner=1-i;r.endReason='leave';record(r)}
-   else if(i>=0){r.players.splice(i,1);if(!r.players.length)rooms.delete(r.code);else r.phase='lobby'}
-   return{ok:true}},
- selectChar:b=>{const r=getRoom(b.code);if(!r)throw Error('Sala não encontrada.');
-   const p=r.players.find(p=>p.id===b.playerId);if(!p)throw Error('Você não está nessa sala.');
-   p.char=CHARS.includes(b.char)?b.char:'imperatriz';p.lastSeen=now();
-   if(r.players.length>1&&r.players.every(p=>p.char)&&r.phase!=='fight'){r.wins=[0,0];r.round=1;r.ranked=false;startRound(r)}
-   return view(r,b.playerId)},
- rematch:b=>{const r=getRoom(b.code);if(!r)throw Error('Sala não encontrada.');
-   const i=r.players.findIndex(p=>p.id===b.playerId);if(i<0)throw Error('Você não está nessa sala.');
-   r.rematch[i]=true;
-   if(r.rematch[0]&&r.rematch[1]){r.rematch=[false,false];r.wins=[0,0];r.meter=[0,0];r.round=1;r.winner=null;r.ranked=false;startRound(r)}
-   return view(r,b.playerId)},
- sendState:b=>{const r=getRoom(b.code);if(!r)throw Error('Sala não encontrada.');
-   const i=r.players.findIndex(p=>p.id===b.playerId);if(i<0)throw Error('Você não está nessa sala.');
-   r.players[i].lastSeen=now();if(b.snap)r.snap[i]=b.snap;applyHits(r,i,b.hits);tick(r);return view(r,b.playerId)},
- quickMatch:b=>{queue=queue.filter(q=>now()-q.at<30000&&q.id!==b.playerId);
-   const other=queue.shift();
-   if(other){const r=newRoom([{id:other.id,name:other.name},{id:b.playerId,name:b.name}]);r.phase='select';
-     return{status:'matched',code:r.code}}
-   queue.push({id:b.playerId,name:String(b.name||'Jogador').slice(0,18),at:now()});
-   return{status:'waiting'}},
- queueStatus:b=>{for(const r of rooms.values()){tick(r);
-     if(r.players.some(p=>p.id===b.playerId)&&r.players.length>1&&r.phase!=='finished'&&now()-r.created<600000)
-       return{status:'matched',code:r.code}}
-   return{status:queue.some(q=>q.id===b.playerId)?'waiting':'none'}},
- cancelQueue:b=>{queue=queue.filter(q=>q.id!==b.playerId);return{ok:true}},
- ranking:()=>CHARS.map(name=>{const v=ranking[name]||{wins:0,games:0};
-   return{name,wins:v.wins,games:v.games,pct:v.games?Math.round(100*v.wins/v.games):0}})
-   .sort((a,b)=>b.pct-a.pct||b.wins-a.wins),
- createTournament:b=>{let c;do{c=code6()}while(tours.has(c));
-   const t={code:c,host:b.playerId,phase:'lobby',round:1,champion:null,
-     players:[{id:b.playerId,name:String(b.name||'Jogador').slice(0,18)}],matches:[]};
-   tours.set(c,t);return t},
- joinTournament:b=>{const t=tours.get(String(b.code||'').toUpperCase());
-   if(!t)throw Error('Campeonato não encontrado. Confira o código.');
-   if(t.phase!=='lobby')throw Error('Esse campeonato já começou.');
-   if(!t.players.some(p=>p.id===b.playerId)){
-     if(t.players.length>=12)throw Error('Campeonato cheio (12 jogadores).');
-     t.players.push({id:b.playerId,name:String(b.name||'Jogador').slice(0,18)})}
-   return t},
- getTournament:b=>{const t=tours.get(String(b.code||'').toUpperCase());
-   if(!t)throw Error('Campeonato não encontrado.');return t},
- startTournament:b=>{const t=tours.get(String(b.code||'').toUpperCase());
-   if(!t)throw Error('Campeonato não encontrado.');
-   if(t.host!==b.playerId)throw Error('Só quem criou pode começar.');
-   if(t.players.length<2)throw Error('Precisa de pelo menos 2 jogadores.');
-   t.phase='active';t.round=1;pairRound(t,t.players.map(p=>p.name));return t},
- reportTournament:b=>{const t=tours.get(String(b.code||'').toUpperCase());
-   if(!t)throw Error('Campeonato não encontrado.');
-   const m=t.matches.find(m=>m.round===t.round&&!m.winner&&(m.a===b.winner||m.b===b.winner));
-   if(!m)throw Error('Partida não encontrada ou já encerrada.');
-   m.winner=b.winner;
-   const cur=t.matches.filter(m=>m.round===t.round);
-   if(cur.every(m=>m.winner)){const winners=cur.map(m=>m.winner);
-     if(winners.length===1){t.phase='finished';t.champion=winners[0]}
-     else{t.round++;pairRound(t,winners)}}
-   return t}
-};
-function pairRound(t,names){const list=[...names];
- for(let i=list.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]]}
- for(let i=0;i<list.length;i+=2){const a=list[i],b=list[i+1]||null;
-   if(!b){t.matches.push({round:t.round,a,b:null,code:null,winner:a})}
-   else{const r=newRoom([{name:a},{name:b}]);r.phase='select';
-     t.matches.push({round:t.round,a,b,code:r.code,winner:null})}}}
+// main.ts
+import * as http from "http";
+import * as fs from "fs";
+import * as path from "path";
+import * as zlib from "zlib";
+import * as crypto from "crypto";
 
-// --- Carrega o jogo uma vez, na subida, escolhendo só um conjunto COMPLETO de partes.
-// Partes novas: jogo-<versao>-p<total>-<indice>.txt (ex.: jogo-v601-p6-00.txt).
-// Durante uploads um a um no GitHub, conjuntos incompletos são ignorados e o
-// conjunto completo anterior continua no ar (sem fundo escuro por mistura).
-// Sem conjunto novo completo, cai para o formato antigo jogo-parteNN.txt.
-function loadHtml(){
- const files=fs.readdirSync(__dirname);
- const groups=new Map();
- for(const f of files){
-  const m=f.match(/^jogo-(.+)-p(\d+)-(\d+)\.txt$/);
-  if(!m)continue;
-  const key=m[1]+'|'+m[2];
-  if(!groups.has(key))groups.set(key,{version:m[1],total:+m[2],parts:new Map()});
-  groups.get(key).parts.set(+m[3],f);
- }
- const candidates=[...groups.values()]
-  .filter(g=>g.parts.size===g.total&&[...Array(g.total).keys()].every(i=>g.parts.has(i)))
-  .sort((a,b)=>b.version.localeCompare(a.version));
- const legacy=files.filter(f=>/^jogo-parte\d+\.txt$/.test(f)).sort();
- if(legacy.length)candidates.push({version:'legacy',total:legacy.length,
-   parts:new Map(legacy.map((f,i)=>[i,f]))});
- for(const g of candidates){
-  const html=Buffer.concat([...Array(g.total).keys()]
-    .map(i=>fs.readFileSync(path.join(__dirname,g.parts.get(i)))));
-  const tail=html.subarray(html.length-64).toString('utf8').trimEnd();
-  if(tail.endsWith('</html>')&&html.includes('Queen of Fadas')){
-   console.log('Jogo carregado:',g.version,g.total,'partes',html.length,'bytes');
-   return{html,version:g.version,parts:g.total};
-  }
-  console.error('Conjunto rejeitado (incompleto/misturado):',g.version);
- }
- throw Error('Nenhum conjunto completo de partes do jogo encontrado.');
+// stubs.ts
+var defineAction = (def) => def;
+var zProxy = new Proxy(function() {}, {
+  get: (_t, prop) => {
+    if (prop === "infer")
+      return;
+    return zProxy;
+  },
+  apply: () => zProxy
+});
+var z = zProxy;
+var col = (table, key) => ({ table, key });
+var eq = (c, v) => (row) => row[c.key] === v;
+var ne = (c, v) => (row) => row[c.key] !== v;
+var lt = (c, v) => (row) => row[c.key] < v;
+var isNull = (c) => (row) => row[c.key] == null;
+var and = (...ps) => (row) => ps.every((p) => p(row));
+var asc = (c) => c;
+var sql = (strings, ...vals) => strings.reduce((acc, s, i) => acc + s + (vals[i] ?? ""), "");
+function table(name, cols) {
+  const t = { __name: name, __rows: [] };
+  for (const c of cols)
+    t[c] = col(name, c);
+  return t;
 }
-const _loaded=loadHtml();
-const HTML=_loaded.html,HTML_VERSION=_loaded.version,HTML_PARTS=_loaded.parts;
-const HTML_MD5=crypto.createHash('md5').update(HTML).digest('hex');
-const HTML_ETAG='"'+HTML_MD5+'"';
-const HTML_GZ=zlib.gzipSync(HTML);
-console.log('HTML md5',HTML_MD5,'gzip',HTML_GZ.length,'bytes');
-http.createServer(async(req,res)=>{
- const u=new URL(req.url,'http://x'),p=u.pathname;
- if(p==='/health')return json(res,{ok:true,version:HTML_VERSION,bytes:HTML.length,md5:HTML_MD5,parts:HTML_PARTS,rooms:rooms.size,tournaments:tours.size});
- if(p==='/api/ranking')return json(res,actions.ranking());
- const m=p.match(/^\/api\/(\w+)$/);
- if(req.method==='POST'&&m&&actions[m[1]]){try{return json(res,actions[m[1]](await body(req)))}
-   catch(e){return json(res,{error:e.message||'Erro no servidor.'},400)}}
- if(req.headers['if-none-match']===HTML_ETAG){res.writeHead(304,{'ETag':HTML_ETAG,'Cache-Control':'no-cache'});return res.end()}
- if((req.headers['accept-encoding']||'').includes('gzip')){
-   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Encoding':'gzip','Cache-Control':'no-cache','ETag':HTML_ETAG});
-   res.end(HTML_GZ)}
- else{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache','ETag':HTML_ETAG});res.end(HTML)}
-}).listen(PORT,()=>console.log('Queen of Fadas online em',PORT));
+var schema = {
+  rooms: table("rooms", ["code", "phase", "p1Id", "p1Name", "p1Char", "p2Id", "p2Name", "p2Char", "state", "p1Seen", "p2Seen", "createdAt", "updatedAt"]),
+  tournaments: table("tournaments", ["code", "phase", "state", "createdAt", "updatedAt"]),
+  onlineResults: table("onlineResults", ["matchKey", "p1Char", "p2Char", "winnerChar", "winnerSide", "createdAt"]),
+  matchQueue: table("matchQueue", ["playerId", "name", "roomCode", "createdAt", "seenAt"])
+};
+function makeDb() {
+  return {
+    select() {
+      let tbl, pred = () => true, order = null, lim = Infinity;
+      const q = {
+        from(t) {
+          tbl = t;
+          return q;
+        },
+        where(p) {
+          pred = p;
+          return q;
+        },
+        orderBy(c) {
+          order = c;
+          return q;
+        },
+        limit(n) {
+          lim = n;
+          let rows = tbl.__rows.filter(pred);
+          if (order)
+            rows = [...rows].sort((a, b) => a[order.key] < b[order.key] ? -1 : 1);
+          return rows.slice(0, lim);
+        },
+        then(res, rej) {
+          try {
+            let rows = tbl.__rows.filter(pred);
+            if (order)
+              rows = [...rows].sort((a, b) => a[order.key] < b[order.key] ? -1 : 1);
+            res(rows.slice(0, lim));
+          } catch (e) {
+            rej(e);
+          }
+        }
+      };
+      return q;
+    },
+    insert(tbl) {
+      return {
+        values(v) {
+          let inserted = false;
+          const doInsert = () => {
+            if (!inserted) {
+              inserted = true;
+              tbl.__rows.push({ ...v });
+            }
+          };
+          const pk0 = tbl.__name === "onlineResults" ? "matchKey" : tbl.__name === "matchQueue" ? "playerId" : "code";
+          if (tbl.__name !== "onlineResults" || !tbl.__rows.some((r) => r[pk0] === v[pk0]))
+            doInsert();
+          return {
+            onConflictDoNothing() {
+              const pk = tbl.__name === "onlineResults" ? "matchKey" : tbl.__name === "matchQueue" ? "playerId" : "code";
+              if (!tbl.__rows.some((r) => r[pk] === v[pk]))
+                doInsert();
+              return Promise.resolve();
+            },
+            then(res) {
+              doInsert();
+              res(undefined);
+            }
+          };
+        }
+      };
+    },
+    update(tbl) {
+      return {
+        set(patch) {
+          return {
+            where(pred) {
+              for (const r of tbl.__rows)
+                if (pred(r))
+                  Object.assign(r, patch);
+              return Promise.resolve();
+            }
+          };
+        }
+      };
+    },
+    delete(tbl) {
+      return {
+        where(pred) {
+          tbl.__rows = tbl.__rows.filter((r) => !pred(r));
+          return Promise.resolve();
+        }
+      };
+    },
+    all(query) {
+      const rows = schema.onlineResults.__rows;
+      if (/COUNT\(\*\) AS n/.test(query))
+        return [{ n: rows.length }];
+      const by = new Map;
+      for (const r of rows) {
+        for (const [char, won] of [[r.p1Char, r.winnerSide === 0 ? 1 : 0], [r.p2Char, r.winnerSide === 1 ? 1 : 0]]) {
+          const e = by.get(char) ?? { char, matches: 0, wins: 0 };
+          e.matches++;
+          e.wins += won;
+          by.set(char, e);
+        }
+      }
+      return [...by.values()];
+    }
+  };
+}
+
+// actions.ts
+var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "caos"];
+var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval", "random"];
+var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval"];
+var resolveArena = (choice) => choice === "random" ? STAGE_IDS[Math.floor(Math.random() * STAGE_IDS.length)] : choice;
+var ATTACKS = {
+  lp: { dmg: 4, cooldown: 380, range: 190, cost: 0 },
+  lp2: { dmg: 4, cooldown: 200, range: 200, cost: 0 },
+  lp3: { dmg: 6, cooldown: 240, range: 210, cost: 0 },
+  hp: { dmg: 9, cooldown: 600, range: 205, cost: 0 },
+  lk: { dmg: 5, cooldown: 450, range: 225, cost: 0 },
+  hk: { dmg: 9, cooldown: 380, range: 165, cost: 0 },
+  hk2: { dmg: 7, cooldown: 220, range: 178, cost: 0 },
+  hk3: { dmg: 9, cooldown: 260, range: 188, cost: 0 },
+  sweep: { dmg: 7, cooldown: 700, range: 155, cost: 0 },
+  special: { dmg: 16, cooldown: 1400, range: 1e5, cost: 0 },
+  freeze: { dmg: 8, cooldown: 1400, range: 1e5, cost: 0 },
+  kissStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
+  kiss: { dmg: 26, cooldown: 3000, range: 1e5, cost: 0 },
+  kissBlock: { dmg: 2, cooldown: 3000, range: 1e5, cost: 0, chip: true },
+  rainStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
+  rain: { dmg: 3, cooldown: 100, range: 1e5, cost: 0 },
+  rainBlock: { dmg: 1, cooldown: 100, range: 1e5, cost: 0, chip: true },
+  gardenStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
+  thorn: { dmg: 4, cooldown: 480, range: 1e5, cost: 0 },
+  thornBlock: { dmg: 1, cooldown: 480, range: 1e5, cost: 0, chip: true },
+  flake: { dmg: 10, cooldown: 1800, range: 1e5, cost: 0 },
+  seed: { dmg: 3, cooldown: 180, range: 1e5, cost: 0 },
+  maxStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 300 },
+  sphere: { dmg: 4, cooldown: 120, range: 1e5, cost: 0 },
+  sphereBoom: { dmg: 13, cooldown: 3000, range: 1e5, cost: 0 },
+  rushHit: { dmg: 5, cooldown: 240, range: 1e5, cost: 0 },
+  rushBoom: { dmg: 13, cooldown: 3000, range: 1e5, cost: 0 },
+  rushBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
+  vineBite: { dmg: 6, cooldown: 300, range: 1e5, cost: 0 },
+  vineSpit: { dmg: 7, cooldown: 3000, range: 1e5, cost: 0 },
+  vineBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
+  teleportStart: { dmg: 0, cooldown: 800, range: 1e5, cost: 0 },
+  gust: { dmg: 7, cooldown: 1400, range: 1e5, cost: 0 },
+  whirlwind: { dmg: 2, cooldown: 560, range: 1e5, cost: 0 },
+  whirlwindBlock: { dmg: 2, cooldown: 2600, range: 1e5, cost: 0, chip: true },
+  channelStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
+  beam1: { dmg: 16, cooldown: 3000, range: 1e5, cost: 0 },
+  beam2: { dmg: 21, cooldown: 3000, range: 1e5, cost: 0 },
+  beam3: { dmg: 26, cooldown: 3000, range: 1e5, cost: 0 },
+  beam4: { dmg: 32, cooldown: 3000, range: 1e5, cost: 0 },
+  beam5: { dmg: 40, cooldown: 3000, range: 1e5, cost: 0 },
+  stormHit: { dmg: 4, cooldown: 300, range: 1e5, cost: 0 },
+  stormBlock: { dmg: 1, cooldown: 300, range: 1e5, cost: 0, chip: true },
+  stormReflect: { dmg: 16, cooldown: 3000, range: 1e5, cost: 0 },
+  crystalPath: { dmg: 12, cooldown: 1400, range: 1e5, cost: 0 },
+  pillar: { dmg: 11, cooldown: 2200, range: 1e5, cost: 0 },
+  pillarBlock: { dmg: 1, cooldown: 2200, range: 1e5, cost: 0, chip: true },
+  laserStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
+  laserHit: { dmg: 24, cooldown: 3000, range: 1e5, cost: 0 },
+  laserBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
+  dragonHit: { dmg: 9, cooldown: 300, range: 1e5, cost: 0 },
+  dragonBlock: { dmg: 2, cooldown: 300, range: 1e5, cost: 0, chip: true },
+  bubble1: { dmg: 5, cooldown: 1200, range: 1e5, cost: 0 },
+  bubble2: { dmg: 5, cooldown: 1200, range: 1e5, cost: 0 },
+  bubble3: { dmg: 5, cooldown: 1200, range: 1e5, cost: 0 },
+  bigbubble: { dmg: 8, cooldown: 2600, range: 1e5, cost: 0 },
+  icecream: { dmg: 9, cooldown: 2200, range: 1e5, cost: 0 },
+  froppyStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
+  slime: { dmg: 3, cooldown: 1600, range: 1e5, cost: 0 },
+  froppyTornado: { dmg: 7, cooldown: 3400, range: 1e5, cost: 0 },
+  chaosStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
+  chaosSphere: { dmg: 15, cooldown: 1400, range: 1e5, cost: 0 },
+  chaosSphereBlock: { dmg: 2, cooldown: 1400, range: 1e5, cost: 0, chip: true },
+  chaosBoom: { dmg: 20, cooldown: 1400, range: 1e5, cost: 0 },
+  chaosBoomBlock: { dmg: 3, cooldown: 1400, range: 1e5, cost: 0, chip: true },
+  chaosServant: { dmg: 11, cooldown: 2200, range: 1e5, cost: 0 },
+  chaosServantBlock: { dmg: 2, cooldown: 2200, range: 1e5, cost: 0, chip: true },
+  chaosClone: { dmg: 14, cooldown: 700, range: 1e5, cost: 0 },
+  chaosCloneBlock: { dmg: 3, cooldown: 700, range: 1e5, cost: 0, chip: true },
+  chaosParalyze: { dmg: 6, cooldown: 3000, range: 1e5, cost: 0 },
+  chaosDrag: { dmg: 4, cooldown: 3000, range: 1e5, cost: 0 },
+  chaosSpecialSphere: { dmg: 16, cooldown: 3000, range: 1e5, cost: 0 },
+  chaosSpecialBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
+  chaosMaxHit: { dmg: 1, cooldown: 60, range: 1e5, cost: 0 },
+  chaosMaxBoom: { dmg: 14, cooldown: 3000, range: 1e5, cost: 0 },
+  chaosMaxBlock: { dmg: 4, cooldown: 3000, range: 1e5, cost: 0, chip: true }
+};
+var CHAIN = new Set(["lp", "lp2", "lp3", "hk", "hk2", "hk3"]);
+var COMBO_SCALING = [1, 0.9, 0.8, 0.65, 0.55, 0.45];
+var RANGED = new Set(["special", "freeze", "kissStart", "kiss", "kissBlock", "rainStart", "rain", "rainBlock", "gardenStart", "thorn", "thornBlock", "flake", "seed", "maxStart", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "gust", "whirlwind", "whirlwindBlock", "channelStart", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "crystalPath", "pillar", "pillarBlock", "laserStart", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "froppyStart", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"]);
+var HEAVY = new Set(["hp", "hk", "hk3", "sweep", "special", "freeze", "gust", "beam3", "beam4", "beam5", "crystalPath", "pillar", "laserHit", "dragonHit", "icecream"]);
+var PHYSICAL = new Set(["lp", "lp2", "lp3", "hp", "lk", "hk", "hk2", "hk3", "sweep"]);
+var DODGEABLE = new Set(["special", "freeze", "kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "flake", "seed", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "gust", "whirlwind", "whirlwindBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "crystalPath", "pillar", "pillarBlock", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"]);
+var ULT_START = new Set(["kissStart", "rainStart", "gardenStart", "maxStart", "channelStart", "laserStart", "froppyStart", "chaosStart"]);
+var ULT_DMG = new Set(["kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "whirlwind", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"]);
+var ROUND_MS = 60000;
+var DISCONNECT_MS = 12000;
+function freshState() {
+  return {
+    hp: [100, 100],
+    meter: [0, 0],
+    wins: [0, 0],
+    round: 1,
+    roundStartAt: 0,
+    phaseEndsAt: 0,
+    snap: [null, null],
+    lastHitAt: [{}, {}],
+    winner: null,
+    roundWinner: null,
+    endReason: null,
+    rematch: [false, false],
+    frozenUntil: [0, 0],
+    slowedUntil: [0, 0],
+    trappedUntil: [0, 0],
+    chainCount: [0, 0],
+    chainAt: [0, 0],
+    physCount: [0, 0],
+    physAt: [0, 0],
+    protectedUntil: [0, 0],
+    protectedKind: [null, null],
+    juggleUsed: [false, false],
+    followUpUntil: [0, 0],
+    dodgeUntil: [0, 0],
+    dodgeSeq: [-1, -1],
+    matchUid: null,
+    resultRecorded: false,
+    rtc: { v: 0, offer: null, answer: null, offerSid: null, answerSid: null },
+    stage: "random",
+    arena: null,
+    version: 1
+  };
+}
+var snapSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  vx: z.number(),
+  vy: z.number(),
+  facing: z.number(),
+  action: z.string().max(16),
+  actionSeq: z.number().int(),
+  crouch: z.boolean(),
+  block: z.boolean(),
+  at: z.number(),
+  seq: z.number().int().optional()
+});
+var rtcSchema = z.object({
+  v: z.number().int(),
+  offer: z.string().nullable(),
+  answer: z.string().nullable(),
+  offerSid: z.string().nullable(),
+  answerSid: z.string().nullable()
+});
+var emptyRtc = () => ({ v: 0, offer: null, answer: null, offerSid: null, answerSid: null });
+var syncViewSchema = z.object({
+  v: z.number().int(),
+  now: z.number(),
+  phase: z.string(),
+  hp: z.array(z.number()),
+  meter: z.array(z.number()),
+  wins: z.array(z.number()),
+  round: z.number().int(),
+  start: z.number(),
+  ends: z.number(),
+  foe: snapSchema.nullable(),
+  winner: z.number().nullable(),
+  roundWinner: z.number().nullable(),
+  endReason: z.string().nullable(),
+  rematch: z.array(z.boolean()),
+  frozen: z.array(z.number()),
+  slowed: z.array(z.number()),
+  trapped: z.array(z.number()),
+  prot: z.array(z.number()),
+  protKind: z.array(z.string().nullable()),
+  arena: z.string().nullable(),
+  rtc: rtcSchema.nullable(),
+  waited: z.number()
+});
+function syncView(row, state, you, now, opts = {}) {
+  return {
+    v: state.version,
+    now,
+    phase: row.phase,
+    hp: state.hp,
+    meter: state.meter,
+    wins: state.wins,
+    round: state.round,
+    start: state.roundStartAt,
+    ends: state.phaseEndsAt,
+    foe: state.snap[1 - you] ?? null,
+    winner: state.winner,
+    roundWinner: state.roundWinner,
+    endReason: state.endReason,
+    rematch: state.rematch,
+    frozen: state.frozenUntil,
+    slowed: state.slowedUntil,
+    trapped: state.trappedUntil ?? [0, 0],
+    prot: state.protectedUntil,
+    protKind: state.protectedKind,
+    arena: state.arena,
+    rtc: opts.rtc ? state.rtc ?? emptyRtc() : null,
+    waited: opts.waited ?? 0
+  };
+}
+var roomViewSchema = z.object({
+  code: z.string(),
+  phase: z.string(),
+  you: z.number().int(),
+  serverNow: z.number(),
+  players: z.array(z.object({
+    name: z.string(),
+    char: z.string().nullable(),
+    connected: z.boolean()
+  }).nullable()),
+  hp: z.array(z.number()),
+  meter: z.array(z.number()),
+  wins: z.array(z.number()),
+  round: z.number().int(),
+  roundStartAt: z.number(),
+  phaseEndsAt: z.number(),
+  snap: z.array(snapSchema.nullable()),
+  winner: z.number().nullable(),
+  roundWinner: z.number().nullable(),
+  endReason: z.string().nullable(),
+  rematch: z.array(z.boolean()),
+  frozenUntil: z.array(z.number()),
+  slowedUntil: z.array(z.number()),
+  trappedUntil: z.array(z.number()),
+  protectedUntil: z.array(z.number()),
+  protectedKind: z.array(z.string().nullable()),
+  stage: z.string(),
+  arena: z.string().nullable(),
+  rtc: rtcSchema,
+  version: z.number().int()
+});
+function parseState(row) {
+  try {
+    return { ...freshState(), ...JSON.parse(row.state) };
+  } catch {
+    return freshState();
+  }
+}
+function view(row, state, you, now) {
+  const player = (name, char, seen) => name == null ? null : { name, char, connected: seen != null && now - seen < DISCONNECT_MS };
+  return {
+    code: row.code,
+    phase: row.phase,
+    you,
+    serverNow: now,
+    players: [
+      player(row.p1Name, row.p1Char, row.p1Seen),
+      player(row.p2Name, row.p2Char, row.p2Seen)
+    ],
+    hp: state.hp,
+    meter: state.meter,
+    wins: state.wins,
+    round: state.round,
+    roundStartAt: state.roundStartAt,
+    phaseEndsAt: state.phaseEndsAt,
+    snap: state.snap,
+    winner: state.winner,
+    roundWinner: state.roundWinner,
+    endReason: state.endReason,
+    rematch: state.rematch,
+    frozenUntil: state.frozenUntil,
+    slowedUntil: state.slowedUntil,
+    trappedUntil: state.trappedUntil ?? [0, 0],
+    protectedUntil: state.protectedUntil,
+    protectedKind: state.protectedKind,
+    stage: state.stage,
+    arena: state.arena,
+    rtc: you === -1 ? emptyRtc() : state.rtc ?? emptyRtc(),
+    version: state.version
+  };
+}
+function saveRoom(ctx, row, state, patch = {}, opts = {}) {
+  const now = Date.now();
+  state.version += 1;
+  const serialized = JSON.stringify(state);
+  ctx.db().update(schema.rooms).set({ ...patch, state: serialized, updatedAt: now }).where(eq(schema.rooms.code, row.code));
+  Object.assign(row, patch, { state: serialized, updatedAt: now });
+  if (opts.invalidate !== false)
+    ctx.invalidateQueries();
+}
+function makeMatchUid() {
+  return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+function recordOnlineResult(ctx, row, state) {
+  if (state.resultRecorded || state.winner == null || !row.p1Char || !row.p2Char)
+    return;
+  const matchKey = state.matchUid ?? `legado:${row.code}:${row.createdAt}`;
+  ctx.db().insert(schema.onlineResults).values({
+    matchKey,
+    p1Char: row.p1Char,
+    p2Char: row.p2Char,
+    winnerChar: state.winner === 0 ? row.p1Char : row.p2Char,
+    winnerSide: state.winner,
+    createdAt: Date.now()
+  }).onConflictDoNothing();
+  state.resultRecorded = true;
+}
+function evaluate(ctx, row, state) {
+  const now = Date.now();
+  if (row.phase === "round_end" && now >= state.phaseEndsAt) {
+    state.hp = [100, 100];
+    state.frozenUntil = [0, 0];
+    state.slowedUntil = [0, 0];
+    state.trappedUntil = [0, 0];
+    state.physCount = [0, 0];
+    state.physAt = [0, 0];
+    state.protectedUntil = [0, 0];
+    state.protectedKind = [null, null];
+    state.juggleUsed = [false, false];
+    state.followUpUntil = [0, 0];
+    state.chainCount = [0, 0];
+    state.chainAt = [0, 0];
+    if (state.endReason !== "draw")
+      state.round += 1;
+    state.roundWinner = null;
+    state.endReason = null;
+    state.snap = [null, null];
+    state.roundStartAt = now + 2400;
+    saveRoom(ctx, row, state, { phase: "fight" });
+    return;
+  }
+  if (row.phase === "fight" && state.roundStartAt > 0 && now > state.roundStartAt + ROUND_MS) {
+    if (Math.abs((state.hp[0] ?? 0) - (state.hp[1] ?? 0)) < 0.01) {
+      state.roundWinner = null;
+      state.endReason = "draw";
+      state.phaseEndsAt = now + 3400;
+      saveRoom(ctx, row, state, { phase: "round_end" });
+    } else {
+      const winner = (state.hp[0] ?? 0) > (state.hp[1] ?? 0) ? 0 : 1;
+      endRound(ctx, row, state, winner, "time");
+    }
+    return;
+  }
+  if ((row.phase === "select" || row.phase === "fight" || row.phase === "round_end") && row.p2Id) {
+    const seen = [row.p1Seen, row.p2Seen ?? 0];
+    for (const i of [0, 1]) {
+      const other = 1 - i;
+      if (now - (seen[i] ?? 0) > DISCONNECT_MS && now - (seen[other] ?? 0) < DISCONNECT_MS) {
+        state.winner = other;
+        state.endReason = "disconnect";
+        if (row.phase === "fight" || row.phase === "round_end") {
+          recordOnlineResult(ctx, row, state);
+        }
+        saveRoom(ctx, row, state, { phase: "finished" });
+        return;
+      }
+    }
+  }
+}
+function endRound(ctx, row, state, winner, reason) {
+  const now = Date.now();
+  state.wins[winner] = (state.wins[winner] ?? 0) + 1;
+  state.roundWinner = winner;
+  state.endReason = reason;
+  if ((state.wins[winner] ?? 0) >= 2) {
+    state.winner = winner;
+    recordOnlineResult(ctx, row, state);
+    saveRoom(ctx, row, state, { phase: "finished" });
+  } else {
+    const perfect = reason === "ko" && (state.hp[winner] ?? 0) >= 99.99;
+    state.phaseEndsAt = now + (perfect ? 6200 : 5100);
+    saveRoom(ctx, row, state, { phase: "round_end" });
+  }
+}
+function loadRoom(ctx, code, playerId, opts = {}) {
+  const db = ctx.db();
+  const rows = db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
+  const row = rows[0];
+  if (!row)
+    throw new Error("Sala não encontrada. Confira o código.");
+  const you = row.p1Id === playerId ? 0 : row.p2Id === playerId ? 1 : -1;
+  if (you < 0)
+    throw new Error("Você não está nesta sala.");
+  const now = Date.now();
+  const patch = you === 0 ? { p1Seen: now } : { p2Seen: now };
+  if (opts.touch !== false) {
+    db.update(schema.rooms).set(patch).where(eq(schema.rooms.code, code));
+  }
+  Object.assign(row, patch);
+  const state = parseState(row);
+  evaluate(ctx, row, state);
+  return { row, state, you };
+}
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function reloadRoom(ctx, code) {
+  const rows = ctx.db().select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
+  const row = rows[0];
+  if (!row)
+    return null;
+  return { row, state: parseState(row) };
+}
+function makeCode() {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0;i < 6; i++)
+    code += alphabet[Math.floor(Math.random() * alphabet.length)];
+  return code;
+}
+function createRoomRow(ctx, p1Id, p1Name, p2, stage) {
+  const db = ctx.db();
+  const now = Date.now();
+  db.delete(schema.rooms).where(lt(schema.rooms.updatedAt, now - 2 * 60 * 60 * 1000));
+  for (let attempt = 0;attempt < 8; attempt++) {
+    const code = makeCode();
+    const existing = db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
+    if (existing.length)
+      continue;
+    const row = {
+      code,
+      phase: p2 ? "select" : "waiting",
+      p1Id,
+      p1Name,
+      p1Char: null,
+      p2Id: p2?.id ?? null,
+      p2Name: p2?.name ?? null,
+      p2Char: null,
+      state: JSON.stringify({ ...freshState(), stage: stage ?? "random" }),
+      p1Seen: now,
+      p2Seen: p2 ? now : null,
+      createdAt: now,
+      updatedAt: now
+    };
+    db.insert(schema.rooms).values(row);
+    ctx.invalidateQueries();
+    return row;
+  }
+  throw new Error("Não consegui criar a sala agora. Tente de novo.");
+}
+var TOURNAMENT_MAX = 12;
+var MATCH_SELECT_TIMEOUT_MS = 180000;
+function freshTState(hostId, hostName) {
+  return {
+    hostId,
+    players: [{ id: hostId, name: hostName, seenAt: Date.now(), eliminated: false, left: false }],
+    matches: [],
+    size: 0,
+    champion: null,
+    championChar: null,
+    version: 1
+  };
+}
+function parseTState(row) {
+  try {
+    const raw = JSON.parse(row.state);
+    return {
+      hostId: raw.hostId ?? "",
+      players: raw.players ?? [],
+      matches: raw.matches ?? [],
+      size: raw.size ?? 0,
+      champion: raw.champion ?? null,
+      championChar: raw.championChar ?? null,
+      version: raw.version ?? 1
+    };
+  } catch {
+    return freshTState("", "");
+  }
+}
+var tournamentViewSchema = z.object({
+  code: z.string(),
+  phase: z.string(),
+  you: z.number().int(),
+  host: z.number().int(),
+  serverNow: z.number(),
+  players: z.array(z.object({
+    name: z.string(),
+    connected: z.boolean(),
+    eliminated: z.boolean(),
+    left: z.boolean()
+  })),
+  matches: z.array(z.object({
+    id: z.string(),
+    round: z.number().int(),
+    slot: z.number().int(),
+    p1: z.number().int().nullable(),
+    p2: z.number().int().nullable(),
+    roomCode: z.string().nullable(),
+    winner: z.number().int().nullable(),
+    winnerChar: z.string().nullable(),
+    status: z.string(),
+    roomPhase: z.string().nullable()
+  })),
+  size: z.number().int(),
+  champion: z.number().int().nullable(),
+  championChar: z.string().nullable(),
+  version: z.number().int()
+});
+function tView(row, state, you, roomPhases, roomConnected) {
+  const now = Date.now();
+  return {
+    code: row.code,
+    phase: row.phase,
+    you,
+    host: state.players.findIndex((p) => p.id === state.hostId),
+    serverNow: now,
+    players: state.players.map((p, i) => ({
+      name: p.name,
+      connected: !p.left && (now - p.seenAt < 15000 || roomConnected.has(i)),
+      eliminated: p.eliminated,
+      left: p.left
+    })),
+    matches: state.matches.map((m) => ({
+      id: m.id,
+      round: m.round,
+      slot: m.slot,
+      p1: m.p1,
+      p2: m.p2,
+      roomCode: m.roomCode,
+      winner: m.winner,
+      winnerChar: m.winnerChar,
+      status: m.status,
+      roomPhase: roomPhases.get(m.id) ?? null
+    })),
+    size: state.size,
+    champion: state.champion,
+    championChar: state.championChar,
+    version: state.version
+  };
+}
+function saveTournament(ctx, row, state, opts = {}) {
+  state.version += 1;
+  const now = Date.now();
+  ctx.db().update(schema.tournaments).set({ phase: row.phase, state: JSON.stringify(state), updatedAt: now }).where(eq(schema.tournaments.code, row.code));
+  row.state = JSON.stringify(state);
+  row.updatedAt = now;
+  if (opts.invalidate !== false)
+    ctx.invalidateQueries();
+}
+function completeTMatch(state, match, winner, winnerChar) {
+  match.status = "done";
+  match.winner = winner;
+  match.winnerChar = winnerChar;
+  const loser = match.p1 === winner ? match.p2 : match.p1;
+  if (loser != null && state.players[loser])
+    state.players[loser].eliminated = true;
+}
+function evaluateTournament(ctx, row, state) {
+  const roomPhases = new Map;
+  const roomConnected = new Set;
+  let changed = false;
+  if (row.phase === "lobby")
+    return { roomPhases, roomConnected, changed };
+  const db = ctx.db();
+  const totalRounds = state.size >= 2 ? Math.round(Math.log2(state.size)) : 0;
+  for (let iter = 0;iter < 24; iter++) {
+    let iterChanged = false;
+    for (const match of state.matches) {
+      if (match.status === "ready" && match.roomCode && match.p1 != null && match.p2 != null) {
+        const rows = db.select().from(schema.rooms).where(eq(schema.rooms.code, match.roomCode)).limit(1);
+        const roomRow = rows[0];
+        if (!roomRow) {
+          match.roomCode = null;
+          iterChanged = true;
+        } else {
+          const roomState = parseState(roomRow);
+          evaluate(ctx, roomRow, roomState);
+          roomPhases.set(match.id, roomRow.phase);
+          const now = Date.now();
+          if (now - roomRow.p1Seen < DISCONNECT_MS)
+            roomConnected.add(match.p1);
+          if (roomRow.p2Seen != null && now - roomRow.p2Seen < DISCONNECT_MS)
+            roomConnected.add(match.p2);
+          const leftSide = state.players[match.p1]?.left ? 0 : state.players[match.p2]?.left ? 1 : -1;
+          if (roomRow.phase === "finished" && roomState.winner != null) {
+            const winner = roomState.winner === 0 ? match.p1 : match.p2;
+            completeTMatch(state, match, winner, roomState.winner === 0 ? roomRow.p1Char : roomRow.p2Char);
+            iterChanged = true;
+          } else if (leftSide >= 0 && roomRow.phase !== "finished") {
+            const winnerSide = 1 - leftSide;
+            roomState.winner = winnerSide;
+            roomState.endReason = "leave";
+            if (roomRow.phase === "fight" || roomRow.phase === "round_end") {
+              recordOnlineResult(ctx, roomRow, roomState);
+            }
+            saveRoom(ctx, roomRow, roomState, { phase: "finished" });
+            roomPhases.set(match.id, "finished");
+            completeTMatch(state, match, winnerSide === 0 ? match.p1 : match.p2, winnerSide === 0 ? roomRow.p1Char : roomRow.p2Char);
+            iterChanged = true;
+          } else if (roomRow.phase === "select" && now - roomRow.createdAt > MATCH_SELECT_TIMEOUT_MS) {
+            const p1Ready = !!roomRow.p1Char;
+            const p2Ready = !!roomRow.p2Char;
+            const p1Here = now - roomRow.p1Seen < 30000;
+            const p2Here = roomRow.p2Seen != null && now - roomRow.p2Seen < 30000;
+            const winnerSide = p1Ready !== p2Ready ? p1Ready ? 0 : 1 : p1Here !== p2Here ? p1Here ? 0 : 1 : 0;
+            roomState.winner = winnerSide;
+            roomState.endReason = "disconnect";
+            saveRoom(ctx, roomRow, roomState, { phase: "finished" });
+            roomPhases.set(match.id, "finished");
+            completeTMatch(state, match, winnerSide === 0 ? match.p1 : match.p2, winnerSide === 0 ? roomRow.p1Char : roomRow.p2Char);
+            iterChanged = true;
+          }
+        }
+      }
+      if (match.status === "ready" && !match.roomCode && match.p1 != null && match.p2 != null && (state.players[match.p1]?.left || state.players[match.p2]?.left)) {
+        const winner = state.players[match.p1]?.left ? match.p2 : match.p1;
+        completeTMatch(state, match, winner, null);
+        iterChanged = true;
+      }
+      if ((match.status === "done" || match.status === "bye") && !match.placed && match.winner != null) {
+        match.placed = true;
+        iterChanged = true;
+        if (match.round >= totalRounds - 1) {
+          state.champion = match.winner;
+          state.championChar = match.winnerChar;
+          row.phase = "finished";
+        } else {
+          const next = state.matches.find((m) => m.round === match.round + 1 && m.slot === Math.floor(match.slot / 2));
+          if (next) {
+            if (match.slot % 2 === 0)
+              next.p1 = match.winner;
+            else
+              next.p2 = match.winner;
+            if (next.p1 != null && next.p2 != null && next.status === "waiting") {
+              next.status = "ready";
+            }
+          }
+        }
+      }
+      if (match.status === "waiting" && match.p1 != null && match.p2 != null) {
+        match.status = "ready";
+        iterChanged = true;
+      }
+    }
+    for (const match of state.matches) {
+      if (match.status === "ready" && !match.roomCode && match.p1 != null && match.p2 != null && !state.players[match.p1]?.left && !state.players[match.p2]?.left) {
+        const a = state.players[match.p1];
+        const b = state.players[match.p2];
+        const roomRow = createRoomRow(ctx, a.id, a.name, { id: b.id, name: b.name }, "random");
+        match.roomCode = roomRow.code;
+        roomPhases.set(match.id, roomRow.phase);
+        iterChanged = true;
+      }
+    }
+    if (iterChanged)
+      changed = true;
+    else
+      break;
+  }
+  if (changed)
+    saveTournament(ctx, row, state);
+  return { roomPhases, roomConnected, changed };
+}
+function loadTournament(ctx, code, playerId) {
+  const rows = ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
+  const row = rows[0];
+  if (!row)
+    throw new Error("Campeonato não encontrado. Confira o código.");
+  const state = parseTState(row);
+  const you = state.players.findIndex((p) => p.id === playerId);
+  if (you < 0)
+    throw new Error("Você não está neste campeonato.");
+  state.players[you].seenAt = Date.now();
+  const { roomPhases, roomConnected, changed } = evaluateTournament(ctx, row, state);
+  if (!changed)
+    saveTournament(ctx, row, state, { invalidate: false });
+  return { row, state, you, roomPhases, roomConnected };
+}
+function buildBracket(state) {
+  const n = state.players.length;
+  let size = 2;
+  while (size < n)
+    size *= 2;
+  state.size = size;
+  const order = state.players.map((_, i) => i);
+  for (let i = order.length - 1;i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const totalRounds = Math.round(Math.log2(size));
+  const matches = [];
+  const byes = size - n;
+  let cursor = 0;
+  for (let slot = 0;slot < size / 2; slot++) {
+    if (slot < byes) {
+      const p = order[cursor++];
+      matches.push({
+        id: `r0m${slot}`,
+        round: 0,
+        slot,
+        p1: p,
+        p2: null,
+        roomCode: null,
+        winner: p,
+        winnerChar: null,
+        status: "bye",
+        placed: false
+      });
+    } else {
+      matches.push({
+        id: `r0m${slot}`,
+        round: 0,
+        slot,
+        p1: order[cursor++],
+        p2: order[cursor++],
+        roomCode: null,
+        winner: null,
+        winnerChar: null,
+        status: "ready",
+        placed: false
+      });
+    }
+  }
+  for (let round = 1;round < totalRounds; round++) {
+    const count = size / 2 ** (round + 1);
+    for (let slot = 0;slot < count; slot++) {
+      matches.push({
+        id: `r${round}m${slot}`,
+        round,
+        slot,
+        p1: null,
+        p2: null,
+        roomCode: null,
+        winner: null,
+        winnerChar: null,
+        status: "waiting",
+        placed: false
+      });
+    }
+  }
+  state.matches = matches;
+}
+var playerArgs = {
+  playerId: z.string().min(8).max(64),
+  name: z.string().trim().min(1).max(18)
+};
+var Actions = {
+  createRoom: defineAction({
+    description: "Cria uma sala online e devolve o código de 6 caracteres para compartilhar.",
+    request: z.object({ ...playerArgs, stage: z.enum(STAGE_CHOICES).optional() }),
+    response: z.object({ code: z.string() }),
+    handler(ctx, args) {
+      const row = createRoomRow(ctx, args.playerId, args.name, undefined, args.stage);
+      return { code: row.code };
+    }
+  }),
+  joinRoom: defineAction({
+    description: "Entra numa sala online pelo código compartilhado.",
+    request: z.object({ ...playerArgs, code: z.string().trim().min(4).max(8) }),
+    response: roomViewSchema,
+    handler(ctx, args) {
+      const db = ctx.db();
+      const code = args.code.toUpperCase();
+      const rows = db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
+      const row = rows[0];
+      if (!row)
+        throw new Error("Sala não encontrada. Confira o código.");
+      const now = Date.now();
+      if (row.p1Id === args.playerId || row.p2Id === args.playerId) {
+        const loaded = loadRoom(ctx, code, args.playerId);
+        return view(loaded.row, loaded.state, loaded.you, now);
+      }
+      if (row.p2Id)
+        throw new Error("Esta sala já está cheia.");
+      if (now - row.p1Seen > 60000)
+        throw new Error("O dono da sala saiu. Peça um código novo.");
+      const state = parseState(row);
+      saveRoom(ctx, row, state, {
+        p2Id: args.playerId,
+        p2Name: args.name,
+        p2Seen: now,
+        phase: "select"
+      });
+      return view(row, state, 1, now);
+    }
+  }),
+  quickMatch: defineAction({
+    description: "Busca rápida: entra na fila e pareia com outro jogador que esteja buscando.",
+    request: z.object(playerArgs),
+    response: z.object({ status: z.enum(["waiting", "matched"]), code: z.string().nullable() }),
+    handler(ctx, args) {
+      const db = ctx.db();
+      const now = Date.now();
+      const mine = db.select().from(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId)).limit(1);
+      if (mine[0]?.roomCode)
+        return { status: "matched", code: mine[0].roomCode };
+      db.delete(schema.matchQueue).where(lt(schema.matchQueue.seenAt, now - 15000));
+      const others = db.select().from(schema.matchQueue).where(and(ne(schema.matchQueue.playerId, args.playerId), isNull(schema.matchQueue.roomCode))).orderBy(asc(schema.matchQueue.createdAt)).limit(1);
+      const other = others[0];
+      if (other) {
+        const row = createRoomRow(ctx, other.playerId, other.name, { id: args.playerId, name: args.name });
+        db.update(schema.matchQueue).set({ roomCode: row.code, seenAt: now }).where(eq(schema.matchQueue.playerId, other.playerId));
+        db.delete(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId));
+        ctx.invalidateQueries();
+        return { status: "matched", code: row.code };
+      }
+      if (mine[0]) {
+        db.update(schema.matchQueue).set({ name: args.name, seenAt: now }).where(eq(schema.matchQueue.playerId, args.playerId));
+      } else {
+        db.insert(schema.matchQueue).values({
+          playerId: args.playerId,
+          name: args.name,
+          roomCode: null,
+          createdAt: now,
+          seenAt: now
+        });
+      }
+      ctx.invalidateQueries();
+      return { status: "waiting", code: null };
+    }
+  }),
+  queueStatus: defineAction({
+    description: "Consulta a busca rápida (heartbeat) e avisa quando um oponente é encontrado.",
+    request: z.object({ playerId: z.string().min(8).max(64) }),
+    response: z.object({ status: z.enum(["waiting", "matched", "none"]), code: z.string().nullable() }),
+    handler(ctx, args) {
+      const db = ctx.db();
+      const now = Date.now();
+      const rows = db.select().from(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId)).limit(1);
+      const row = rows[0];
+      if (!row)
+        return { status: "none", code: null };
+      db.update(schema.matchQueue).set({ seenAt: now }).where(eq(schema.matchQueue.playerId, args.playerId));
+      if (row.roomCode)
+        return { status: "matched", code: row.roomCode };
+      return { status: "waiting", code: null };
+    }
+  }),
+  cancelQueue: defineAction({
+    description: "Sai da fila de busca rápida.",
+    request: z.object({ playerId: z.string().min(8).max(64) }),
+    response: z.object({ ok: z.literal(true) }),
+    handler(ctx, args) {
+      ctx.db().delete(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  getRoom: defineAction({
+    description: "Lê o estado atual da sala (também serve de heartbeat de presença); com sinceVersion, espera um pouco por mudança para os dois aparelhos trocarem de tela juntos.",
+    request: z.object({
+      code: z.string().min(4).max(8),
+      playerId: z.string().min(8).max(64),
+      sinceVersion: z.number().int().optional(),
+      waitMs: z.number().int().min(0).max(700).optional()
+    }),
+    response: roomViewSchema,
+    async handler(ctx, args) {
+      const code = args.code.toUpperCase();
+      let { row, state, you } = loadRoom(ctx, code, args.playerId);
+      const waitMs = args.waitMs ?? 0;
+      if (waitMs > 0 && args.sinceVersion != null && state.version === args.sinceVersion) {
+        const deadline = Date.now() + waitMs;
+        while (Date.now() < deadline) {
+          await sleep(35);
+          const fresh = reloadRoom(ctx, code);
+          if (!fresh)
+            break;
+          row = fresh.row;
+          state = fresh.state;
+          evaluate(ctx, row, state);
+          if (state.version !== args.sinceVersion)
+            break;
+        }
+      }
+      return view(row, state, you, Date.now());
+    }
+  }),
+  rtcSignal: defineAction({
+    description: "Guarda a sinalização da conexão direta entre os dois aparelhos (oferta do anfitrião ou resposta do convidado) para a luta sincronizar sem passar pelo servidor a cada frame.",
+    request: z.object({
+      code: z.string().min(4).max(8),
+      playerId: z.string().min(8).max(64),
+      kind: z.enum(["offer", "answer"]),
+      sid: z.string().min(4).max(64),
+      data: z.string().min(10).max(16000)
+    }),
+    response: rtcSchema,
+    handler(ctx, args) {
+      const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+      if (!state.rtc)
+        state.rtc = emptyRtc();
+      if (args.kind === "offer") {
+        if (you !== 0)
+          return state.rtc;
+        if (state.rtc.offerSid === args.sid && state.rtc.offer === args.data)
+          return state.rtc;
+        state.rtc.offer = args.data;
+        state.rtc.offerSid = args.sid;
+        state.rtc.answer = null;
+        state.rtc.answerSid = null;
+      } else {
+        if (you !== 1)
+          return state.rtc;
+        if (state.rtc.offerSid !== args.sid)
+          return state.rtc;
+        if (state.rtc.answerSid === args.sid && state.rtc.answer === args.data)
+          return state.rtc;
+        state.rtc.answer = args.data;
+        state.rtc.answerSid = args.sid;
+      }
+      state.rtc.v += 1;
+      saveRoom(ctx, row, state, {}, { invalidate: false });
+      return state.rtc;
+    }
+  }),
+  setStage: defineAction({
+    description: "Escolhe o cenário da sala (só quem criou a sala; aleatório é sorteado no servidor).",
+    request: z.object({
+      code: z.string().min(4).max(8),
+      playerId: z.string().min(8).max(64),
+      stage: z.enum(STAGE_CHOICES)
+    }),
+    response: roomViewSchema,
+    handler(ctx, args) {
+      const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+      if (you !== 0)
+        return view(row, state, you, Date.now());
+      if (row.phase !== "waiting" && row.phase !== "select")
+        return view(row, state, you, Date.now());
+      state.stage = args.stage;
+      saveRoom(ctx, row, state);
+      return view(row, state, you, Date.now());
+    }
+  }),
+  selectChar: defineAction({
+    description: "Escolhe o personagem na sala; quando os dois escolhem, a luta começa.",
+    request: z.object({
+      code: z.string().min(4).max(8),
+      playerId: z.string().min(8).max(64),
+      char: z.enum(CHARS)
+    }),
+    response: roomViewSchema,
+    handler(ctx, args) {
+      const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+      if (row.phase !== "select")
+        return view(row, state, you, Date.now());
+      const patch = you === 0 ? { p1Char: args.char } : { p2Char: args.char };
+      Object.assign(row, patch);
+      if (row.p1Char && row.p2Char) {
+        const fresh = freshState();
+        fresh.version = state.version;
+        fresh.rtc = state.rtc ?? emptyRtc();
+        fresh.stage = state.stage;
+        fresh.arena = resolveArena(state.stage);
+        fresh.matchUid = makeMatchUid();
+        fresh.roundStartAt = Date.now() + 4600;
+        saveRoom(ctx, row, fresh, { ...patch, phase: "fight" });
+        return view(row, fresh, you, Date.now());
+      }
+      saveRoom(ctx, row, state, patch);
+      return view(row, state, you, Date.now());
+    }
+  }),
+  sendState: defineAction({
+    description: "Envia o snapshot do lutador e eventos de golpe; o servidor valida e aplica o dano.",
+    request: z.object({
+      code: z.string().min(4).max(8),
+      playerId: z.string().min(8).max(64),
+      snap: snapSchema,
+      waitMs: z.number().int().min(0).max(450).optional(),
+      rtcKnown: z.number().int().optional(),
+      hits: z.array(z.enum(["lp", "lp2", "lp3", "hp", "lk", "hk", "hk2", "hk3", "sweep", "special", "freeze", "kissStart", "kiss", "kissBlock", "rainStart", "rain", "rainBlock", "gardenStart", "thorn", "thornBlock", "flake", "seed", "maxStart", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "teleportStart", "gust", "whirlwind", "whirlwindBlock", "channelStart", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "crystalPath", "pillar", "pillarBlock", "laserStart", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "froppyStart", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"])).max(8)
+    }),
+    response: syncViewSchema,
+    async handler(ctx, args) {
+      const code = args.code.toUpperCase();
+      let { row, state, you } = loadRoom(ctx, code, args.playerId, { touch: false });
+      const now = Date.now();
+      const foe = 1 - you;
+      const foeSnapAtEntry = state.snap[foe]?.at ?? 0;
+      const phaseAtEntry = row.phase;
+      const rtcOpts = () => ({ rtc: (args.rtcKnown ?? -1) !== (state.rtc?.v ?? 0) });
+      const prevSeq = state.snap[you]?.seq ?? -1;
+      if ((args.snap.seq ?? 0) >= prevSeq) {
+        state.snap[you] = { ...args.snap, at: now };
+      }
+      if ((args.snap.action === "dodgeF" || args.snap.action === "dodgeB") && args.snap.actionSeq !== (state.dodgeSeq?.[you] ?? -1)) {
+        if (!state.dodgeUntil)
+          state.dodgeUntil = [0, 0];
+        if (!state.dodgeSeq)
+          state.dodgeSeq = [-1, -1];
+        state.dodgeSeq[you] = args.snap.actionSeq;
+        state.dodgeUntil[you] = now + 400;
+      }
+      let changed = true;
+      if (row.phase === "fight" && now >= state.roundStartAt) {
+        for (const hitType of args.hits) {
+          const hit = { type: hitType };
+          const atk = ATTACKS[hit.type];
+          if (!atk)
+            continue;
+          const last = state.lastHitAt[you]?.[hit.type] ?? 0;
+          if (now - last < atk.cooldown)
+            continue;
+          if ((state.meter[you] ?? 0) < atk.cost)
+            continue;
+          if ((state.frozenUntil[you] ?? 0) > now && hit.type !== "rain" && hit.type !== "rainBlock" && hit.type !== "thorn" && hit.type !== "thornBlock")
+            continue;
+          if ((state.trappedUntil?.[you] ?? 0) > now && hit.type !== "thorn" && hit.type !== "thornBlock")
+            continue;
+          if ((state.protectedUntil[you] ?? 0) > now && hit.type !== "thorn" && hit.type !== "thornBlock")
+            continue;
+          if (hit.type === "teleportStart") {
+            const myChar = you === 0 ? row.p1Char : row.p2Char;
+            if (myChar !== "imperatriz" && myChar !== "caos")
+              continue;
+            const lastTp = state.lastHitAt[you]?.[hit.type] ?? 0;
+            if (now - lastTp < atk.cooldown)
+              continue;
+            if (!state.lastHitAt[you])
+              state.lastHitAt[you] = {};
+            state.lastHitAt[you][hit.type] = now;
+            state.protectedUntil[you] = now + 540;
+            state.protectedKind[you] = "teleport";
+            state.juggleUsed[you] = true;
+            continue;
+          }
+          if (DODGEABLE.has(hit.type) && (state.dodgeUntil?.[foe] ?? 0) > now)
+            continue;
+          const foeProtected = (state.protectedUntil[foe] ?? 0) > now;
+          let followUpMagic = false;
+          if (foeProtected) {
+            const launchWindow = state.protectedKind[foe] === "launch" && !state.juggleUsed[foe];
+            if ((hit.type === "special" || hit.type === "freeze" || hit.type === "gust" || hit.type === "crystalPath") && launchWindow) {
+              followUpMagic = true;
+            } else if (ULT_START.has(hit.type) && launchWindow) {
+              state.juggleUsed[foe] = true;
+              state.followUpUntil[you] = now + 5200;
+              state.protectedUntil[foe] = now + 5200;
+              state.protectedKind[foe] = "down";
+            } else if (ULT_DMG.has(hit.type) && ((state.followUpUntil[you] ?? 0) > now || hit.type === "whirlwind" || hit.type === "slime" || hit.type === "froppyTornado")) {} else {
+              continue;
+            }
+          }
+          const foeSnap = state.snap[foe];
+          if (foeSnap && !RANGED.has(hit.type)) {
+            const dist = Math.abs(args.snap.x - foeSnap.x);
+            if (dist > atk.range + 90)
+              continue;
+            if (foeSnap.y > (hit.type === "sweep" ? 70 : 190))
+              continue;
+          }
+          if (!state.lastHitAt[you])
+            state.lastHitAt[you] = {};
+          state.lastHitAt[you][hit.type] = now;
+          state.meter[you] = Math.max(0, (state.meter[you] ?? 0) - atk.cost);
+          const foeFrozen = (state.frozenUntil[foe] ?? 0) > now;
+          const blocking = !foeFrozen && foeSnap?.block === true && (foeSnap?.y ?? 0) < 10;
+          const lowBeatsStand = (hit.type === "lk" || hit.type === "sweep") && foeSnap?.crouch === false;
+          const overheadBeatsCrouch = hit.type === "hk3" && foeSnap?.crouch === true;
+          const blocked = !followUpMagic && !atk.chip && blocking && !lowBeatsStand && !overheadBeatsCrouch;
+          let baseDmg = atk.dmg;
+          if (CHAIN.has(hit.type)) {
+            if (blocked) {
+              state.chainCount[you] = 0;
+            } else {
+              const pos = now - (state.chainAt[you] ?? 0) <= 2200 ? state.chainCount[you] ?? 0 : 0;
+              baseDmg = atk.dmg * (COMBO_SCALING[Math.min(pos, 5)] ?? 0.45);
+              state.chainCount[you] = pos + 1;
+              state.chainAt[you] = now;
+            }
+          } else if (atk.dmg > 0) {
+            state.chainCount[you] = 0;
+          }
+          let sixthLaunch = false;
+          if (PHYSICAL.has(hit.type)) {
+            if (blocked) {
+              state.physCount[you] = 0;
+            } else {
+              const pos = now - (state.physAt[you] ?? 0) <= 1900 ? state.physCount[you] ?? 0 : 0;
+              if (!CHAIN.has(hit.type) && pos > 0) {
+                baseDmg = atk.dmg * (COMBO_SCALING[Math.min(pos, 5)] ?? 0.45);
+              }
+              state.physCount[you] = pos + 1;
+              state.physAt[you] = now;
+              sixthLaunch = state.physCount[you] >= 6;
+              if (sixthLaunch) {
+                state.physCount[you] = 0;
+                state.chainCount[you] = 0;
+                state.protectedUntil[foe] = now + 2350;
+                state.protectedKind[foe] = "launch";
+                state.juggleUsed[foe] = false;
+                state.frozenUntil[foe] = 0;
+              } else if (hit.type === "sweep") {
+                state.physCount[you] = 0;
+                state.protectedUntil[foe] = now + 1550;
+                state.protectedKind[foe] = "down";
+                state.juggleUsed[foe] = true;
+              }
+            }
+          }
+          if (followUpMagic) {
+            state.juggleUsed[foe] = true;
+            state.protectedKind[foe] = "down";
+            state.protectedUntil[foe] = Math.max(state.protectedUntil[foe] ?? 0, now + 1350);
+          } else if ((hit.type === "special" || hit.type === "gust" || hit.type === "crystalPath") && !blocked) {
+            state.physCount[you] = 0;
+            state.protectedUntil[foe] = now + 1650;
+            state.protectedKind[foe] = "down";
+            state.juggleUsed[foe] = true;
+          } else if (hit.type === "freeze" && !blocked && !followUpMagic) {
+            state.physCount[you] = 0;
+          }
+          if (!blocked && (["kiss", "sphereBoom", "rushBoom", "vineSpit", "laserHit", "stormReflect", "chaosBoom", "chaosClone", "chaosSpecialSphere", "chaosMaxBoom"].includes(hit.type) || hit.type.startsWith("beam"))) {
+            state.protectedUntil[foe] = Math.max(state.protectedUntil[foe] ?? 0, now + 1550);
+            state.protectedKind[foe] = "down";
+            state.juggleUsed[foe] = true;
+          }
+          let dmg = blocked ? Math.max(1, Math.ceil(baseDmg * 0.1)) : baseDmg;
+          if (hit.type === "sphereBoom")
+            dmg = blocking && !foeFrozen ? 3 : baseDmg;
+          if (hit.type === "rushBlock" || hit.type === "vineBlock")
+            dmg = 3;
+          if (blocked || atk.chip)
+            dmg = Math.min(dmg, Math.max(0, (state.hp[foe] ?? 0) - 1));
+          if (foeFrozen && HEAVY.has(hit.type) && !blocked) {
+            dmg += 6;
+            state.frozenUntil[foe] = 0;
+          }
+          if (hit.type === "freeze" && !blocked && !followUpMagic && !foeFrozen) {
+            state.frozenUntil[foe] = now + 3000;
+          }
+          if (hit.type === "whirlwind" && !blocked) {
+            state.protectedUntil[foe] = Math.max(state.protectedUntil[foe] ?? 0, now + 1500);
+            state.protectedKind[foe] = "down";
+            state.juggleUsed[foe] = true;
+          }
+          if (hit.type === "flake" && !blocked) {
+            state.slowedUntil[foe] = now + 2400;
+          }
+          if (hit.type === "icecream" && !blocked && !foeFrozen) {
+            state.frozenUntil[foe] = now + 1000;
+          }
+          if (hit.type === "slime" && !blocked) {
+            state.slowedUntil[foe] = Math.max(state.slowedUntil[foe] ?? 0, now + 3600);
+          }
+          if (hit.type === "bigbubble" && !blocked) {
+            if (!state.trappedUntil)
+              state.trappedUntil = [0, 0];
+            state.trappedUntil[foe] = now + 2000;
+          }
+          if (hit.type === "bubble3" && !blocked) {
+            state.hp[you] = Math.min(100, (state.hp[you] ?? 0) + 4);
+          }
+          state.hp[foe] = Math.max(0, (state.hp[foe] ?? 0) - dmg);
+          if (atk.dmg > 0) {
+            const gainMul = ["kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "slime", "froppyTornado"].includes(hit.type) ? 0.3 : ["special", "freeze", "flake", "seed", "gust", "whirlwind", "whirlwindBlock", "crystalPath", "pillar", "pillarBlock", "bubble1", "bubble2", "bubble3", "icecream"].includes(hit.type) ? 0.7 : 1;
+            const atkGain = baseDmg * (blocked || atk.chip ? 0.8 : 1.5) * gainMul;
+            const foeGain = baseDmg * (blocked || atk.chip ? 1.2 : 0.95) * gainMul;
+            state.meter[you] = Math.min(500, (state.meter[you] ?? 0) + atkGain);
+            state.meter[foe] = Math.min(500, (state.meter[foe] ?? 0) + foeGain);
+          }
+          if ((state.hp[foe] ?? 0) <= 0) {
+            endRound(ctx, row, state, you, "ko");
+            return syncView(row, state, you, Date.now(), rtcOpts());
+          }
+        }
+      }
+      if (changed) {
+        const seenPatch = you === 0 ? { p1Seen: now } : { p2Seen: now };
+        saveRoom(ctx, row, state, seenPatch, { invalidate: false });
+      }
+      let waited = 0;
+      const waitMs = args.waitMs ?? 0;
+      if (waitMs > 0 && (row.phase === "fight" || row.phase === "round_end") && now - foeSnapAtEntry > 140) {
+        const waitStart = Date.now();
+        const deadline = waitStart + waitMs;
+        while (Date.now() < deadline) {
+          await sleep(30);
+          const fresh = reloadRoom(ctx, code);
+          if (!fresh)
+            break;
+          row = fresh.row;
+          state = fresh.state;
+          evaluate(ctx, row, state);
+          if ((state.snap[foe]?.at ?? 0) > foeSnapAtEntry || row.phase !== phaseAtEntry)
+            break;
+        }
+        waited = Date.now() - waitStart;
+      }
+      return syncView(row, state, you, Date.now(), { ...rtcOpts(), waited });
+    }
+  }),
+  rematch: defineAction({
+    description: "Pede revanche; quando os dois aceitam, uma nova luta começa com os mesmos personagens.",
+    request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
+    response: roomViewSchema,
+    handler(ctx, args) {
+      const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+      if (row.phase !== "finished")
+        return view(row, state, you, Date.now());
+      state.rematch[you] = true;
+      if (state.rematch[0] && state.rematch[1]) {
+        const fresh = freshState();
+        fresh.version = state.version;
+        fresh.rtc = state.rtc ?? emptyRtc();
+        fresh.stage = state.stage;
+        fresh.arena = resolveArena(state.stage);
+        fresh.matchUid = makeMatchUid();
+        fresh.roundStartAt = Date.now() + 4600;
+        saveRoom(ctx, row, fresh, { phase: "fight" });
+        return view(row, fresh, you, Date.now());
+      }
+      saveRoom(ctx, row, state);
+      return view(row, state, you, Date.now());
+    }
+  }),
+  leaveRoom: defineAction({
+    description: "Sai da sala; se a luta estava em andamento, o oponente vence.",
+    request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
+    response: z.object({ ok: z.literal(true) }),
+    handler(ctx, args) {
+      try {
+        const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+        if (row.phase === "waiting") {
+          ctx.db().delete(schema.rooms).where(eq(schema.rooms.code, row.code));
+        } else if (row.phase !== "finished") {
+          state.winner = 1 - you;
+          state.endReason = "leave";
+          if (row.phase === "fight" || row.phase === "round_end") {
+            recordOnlineResult(ctx, row, state);
+          }
+          saveRoom(ctx, row, state, { phase: "finished" });
+        }
+        ctx.invalidateQueries();
+      } catch {}
+      return { ok: true };
+    }
+  }),
+  createTournament: defineAction({
+    description: "Cria um campeonato online mata-mata (até 12) e devolve o código do lobby.",
+    request: z.object(playerArgs),
+    response: z.object({ code: z.string() }),
+    handler(ctx, args) {
+      const db = ctx.db();
+      const now = Date.now();
+      db.delete(schema.tournaments).where(lt(schema.tournaments.updatedAt, now - 6 * 60 * 60 * 1000));
+      for (let attempt = 0;attempt < 8; attempt++) {
+        const code = makeCode();
+        const existing = db.select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
+        if (existing.length)
+          continue;
+        const state = freshTState(args.playerId, args.name);
+        db.insert(schema.tournaments).values({
+          code,
+          phase: "lobby",
+          state: JSON.stringify(state),
+          createdAt: now,
+          updatedAt: now
+        });
+        ctx.invalidateQueries();
+        return { code };
+      }
+      throw new Error("Não consegui criar o campeonato agora. Tente de novo.");
+    }
+  }),
+  joinTournament: defineAction({
+    description: "Entra no lobby de um campeonato online pelo código (até 12 participantes).",
+    request: z.object({ ...playerArgs, code: z.string().trim().min(4).max(8) }),
+    response: tournamentViewSchema,
+    handler(ctx, args) {
+      const code = args.code.toUpperCase();
+      const rows = ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
+      const row = rows[0];
+      if (!row)
+        throw new Error("Campeonato não encontrado. Confira o código.");
+      const state = parseTState(row);
+      const existing = state.players.findIndex((p) => p.id === args.playerId);
+      if (existing >= 0) {
+        state.players[existing].name = args.name;
+        state.players[existing].seenAt = Date.now();
+        state.players[existing].left = false;
+        const { roomPhases, roomConnected, changed } = evaluateTournament(ctx, row, state);
+        if (!changed)
+          saveTournament(ctx, row, state, { invalidate: false });
+        return tView(row, state, existing, roomPhases, roomConnected);
+      }
+      if (row.phase !== "lobby")
+        throw new Error("Este campeonato já começou.");
+      if (state.players.length >= TOURNAMENT_MAX) {
+        throw new Error("Campeonato lotado (12 participantes).");
+      }
+      state.players.push({
+        id: args.playerId,
+        name: args.name,
+        seenAt: Date.now(),
+        eliminated: false,
+        left: false
+      });
+      saveTournament(ctx, row, state);
+      return tView(row, state, state.players.length - 1, new Map, new Set);
+    }
+  }),
+  getTournament: defineAction({
+    description: "Lê o campeonato (participantes, chave, resultados) e avança a chave pelos resultados das partidas.",
+    request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
+    response: tournamentViewSchema,
+    handler(ctx, args) {
+      const { row, state, you, roomPhases, roomConnected } = loadTournament(ctx, args.code.toUpperCase(), args.playerId);
+      return tView(row, state, you, roomPhases, roomConnected);
+    }
+  }),
+  startTournament: defineAction({
+    description: "Começa o campeonato (só quem criou, com pelo menos 2 participantes): sorteia a chave mata-mata com byes.",
+    request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
+    response: tournamentViewSchema,
+    handler(ctx, args) {
+      const { row, state, you } = loadTournament(ctx, args.code.toUpperCase(), args.playerId);
+      if (state.hostId !== args.playerId)
+        throw new Error("Só quem criou o campeonato pode começar.");
+      if (row.phase !== "lobby")
+        throw new Error("Este campeonato já começou.");
+      if (state.players.length < 2)
+        throw new Error("Precisa de pelo menos 2 participantes.");
+      buildBracket(state);
+      row.phase = "running";
+      saveTournament(ctx, row, state);
+      const { roomPhases, roomConnected } = evaluateTournament(ctx, row, state);
+      return tView(row, state, you, roomPhases, roomConnected);
+    }
+  }),
+  leaveTournament: defineAction({
+    description: "Sai do campeonato: no lobby libera a vaga; durante a chave, perde a partida atual/próxima por W.O.",
+    request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
+    response: z.object({ ok: z.literal(true) }),
+    handler(ctx, args) {
+      try {
+        const code = args.code.toUpperCase();
+        const rows = ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
+        const row = rows[0];
+        if (!row)
+          return { ok: true };
+        const state = parseTState(row);
+        const you = state.players.findIndex((p) => p.id === args.playerId);
+        if (you < 0)
+          return { ok: true };
+        if (row.phase === "lobby") {
+          state.players.splice(you, 1);
+          if (state.players.length === 0) {
+            ctx.db().delete(schema.tournaments).where(eq(schema.tournaments.code, code));
+            ctx.invalidateQueries();
+            return { ok: true };
+          }
+          if (state.hostId === args.playerId)
+            state.hostId = state.players[0].id;
+          saveTournament(ctx, row, state);
+        } else if (row.phase === "running") {
+          state.players[you].left = true;
+          state.players[you].eliminated = true;
+          saveTournament(ctx, row, state);
+          evaluateTournament(ctx, row, state);
+        }
+      } catch {}
+      return { ok: true };
+    }
+  }),
+  getRanking: defineAction({
+    description: "Ranking online por personagem: partidas, vitórias e % de vitórias, só de partidas online concluídas (1v1, busca rápida e campeonato).",
+    request: z.object({}),
+    response: z.object({
+      totalMatches: z.number().int(),
+      chars: z.array(z.object({
+        char: z.string(),
+        matches: z.number().int(),
+        wins: z.number().int(),
+        winPct: z.number()
+      }))
+    }),
+    handler(ctx) {
+      const db = ctx.db();
+      const rows = db.all(sql`
+        SELECT char, COUNT(*) AS matches, SUM(won) AS wins FROM (
+          SELECT p1_char AS char, CASE WHEN winner_side = 0 THEN 1 ELSE 0 END AS won
+            FROM online_results
+          UNION ALL
+          SELECT p2_char AS char, CASE WHEN winner_side = 1 THEN 1 ELSE 0 END AS won
+            FROM online_results
+        ) GROUP BY char
+      `);
+      const total = db.all(sql`SELECT COUNT(*) AS n FROM online_results`);
+      const byChar = new Map(rows.map((r) => [r.char, r]));
+      const chars = CHARS.map((char) => {
+        const r = byChar.get(char);
+        const matches = Number(r?.matches ?? 0);
+        const wins = Number(r?.wins ?? 0);
+        return {
+          char,
+          matches,
+          wins,
+          winPct: matches > 0 ? Math.round(wins / matches * 1000) / 10 : 0
+        };
+      }).sort((a, b) => b.winPct - a.winPct || b.wins - a.wins || b.matches - a.matches);
+      return { totalMatches: Number(total[0]?.n ?? 0), chars };
+    }
+  }),
+  getSpectatorRoom: defineAction({
+    description: "Leitura de espectador de uma partida: estado da sala sem ser um dos lutadores (para assistir ao vivo).",
+    request: z.object({
+      code: z.string().min(4).max(8),
+      sinceVersion: z.number().int().optional()
+    }),
+    response: roomViewSchema,
+    async handler(ctx, args) {
+      const code = args.code.toUpperCase();
+      const loaded = reloadRoom(ctx, code);
+      if (!loaded)
+        throw new Error("Partida não encontrada.");
+      let { row, state } = loaded;
+      evaluate(ctx, row, state);
+      if (args.sinceVersion != null && state.version === args.sinceVersion && (row.phase === "fight" || row.phase === "round_end" || row.phase === "select")) {
+        const deadline = Date.now() + 420;
+        while (Date.now() < deadline) {
+          await sleep(30);
+          const fresh = reloadRoom(ctx, code);
+          if (!fresh)
+            break;
+          row = fresh.row;
+          state = fresh.state;
+          evaluate(ctx, row, state);
+          if (state.version !== args.sinceVersion)
+            break;
+        }
+      }
+      return view(row, state, -1, Date.now());
+    }
+  })
+};
+
+// main.ts
+var PORT = process.env.PORT || 3000;
+var db = makeDb();
+var ctx = { db: () => db, invalidateQueries: () => {} };
+function loadHtml() {
+  const files = fs.readdirSync(process.cwd());
+  const groups = new Map;
+  for (const f of files) {
+    const m = f.match(/^jogo-(.+)-p(\d+)-(\d+)\.txt$/);
+    if (!m)
+      continue;
+    const key = m[1] + "|" + m[2];
+    if (!groups.has(key))
+      groups.set(key, { version: m[1], total: +m[2], parts: new Map });
+    groups.get(key).parts.set(+m[3], f);
+  }
+  const candidates = [...groups.values()].filter((g) => g.parts.size === g.total && [...Array(g.total).keys()].every((i) => g.parts.has(i))).sort((a, b) => b.version.localeCompare(a.version));
+  const legacy = files.filter((f) => /^jogo-parte\d+\.txt$/.test(f)).sort();
+  if (legacy.length)
+    candidates.push({ version: "legacy", total: legacy.length, parts: new Map(legacy.map((f, i) => [i, f])) });
+  for (const g of candidates) {
+    const html = Buffer.concat([...Array(g.total).keys()].map((i) => fs.readFileSync(path.join(process.cwd(), g.parts.get(i)))));
+    const tail = html.subarray(html.length - 64).toString("utf8").trimEnd();
+    if (tail.endsWith("</html>") && html.includes("Queen of Fadas")) {
+      console.log("Jogo carregado:", g.version, g.total, "partes", html.length, "bytes");
+      return { html, version: g.version, parts: g.total };
+    }
+    console.error("Conjunto rejeitado (incompleto/misturado):", g.version);
+  }
+  throw Error("Nenhum conjunto completo de partes do jogo encontrado.");
+}
+var loaded = loadHtml();
+var HTML = loaded.html;
+var HTML_MD5 = crypto.createHash("md5").update(HTML).digest("hex");
+var HTML_ETAG = '"' + HTML_MD5 + '"';
+var HTML_GZ = zlib.gzipSync(HTML);
+console.log("HTML md5", HTML_MD5, "gzip", HTML_GZ.length, "bytes");
+var json = (res, o, c = 200) => {
+  res.writeHead(c, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(o));
+};
+var readBody = (req) => new Promise((resolve) => {
+  let d = "";
+  req.on("data", (c) => d += c);
+  req.on("end", () => resolve(d));
+});
+http.createServer(async (req, res) => {
+  const u = new URL(req.url, "http://x");
+  const p = u.pathname;
+  if (p === "/health")
+    return json(res, {
+      ok: true,
+      version: loaded.version,
+      bytes: HTML.length,
+      md5: HTML_MD5,
+      parts: loaded.parts,
+      rooms: schema.rooms.__rows.length,
+      tournaments: schema.tournaments.__rows.length
+    });
+  if (req.method === "POST" && p === "/actions") {
+    try {
+      const { action, args } = JSON.parse(await readBody(req) || "{}");
+      const def = Actions[action];
+      if (!def)
+        return json(res, { error: "Ação desconhecida: " + action }, 400);
+      const data = await def.handler(ctx, args ?? {});
+      return json(res, { data });
+    } catch (e) {
+      return json(res, { error: e?.message || "Erro no servidor." }, 400);
+    }
+  }
+  if (req.headers["if-none-match"] === HTML_ETAG) {
+    res.writeHead(304, { ETag: HTML_ETAG, "Cache-Control": "no-cache" });
+    return res.end();
+  }
+  if ((req.headers["accept-encoding"] || "").includes("gzip")) {
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Encoding": "gzip",
+      "Cache-Control": "no-cache",
+      ETag: HTML_ETAG
+    });
+    res.end(HTML_GZ);
+  } else {
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-cache",
+      ETag: HTML_ETAG
+    });
+    res.end(HTML);
+  }
+}).listen(PORT, () => console.log("Queen of Fadas online em", PORT));
 
 EOF
 CMD ["node","server.js"]
