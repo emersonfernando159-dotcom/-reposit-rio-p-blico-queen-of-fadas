@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// main.ts
+// online-v900-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// stubs.ts
+// online-v900-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -38,12 +38,13 @@ var schema = {
   rooms: table("rooms", ["code", "phase", "p1Id", "p1Name", "p1Char", "p2Id", "p2Name", "p2Char", "state", "p1Seen", "p2Seen", "createdAt", "updatedAt"]),
   tournaments: table("tournaments", ["code", "phase", "state", "createdAt", "updatedAt"]),
   onlineResults: table("onlineResults", ["matchKey", "p1Char", "p2Char", "winnerChar", "winnerSide", "createdAt"]),
-  matchQueue: table("matchQueue", ["playerId", "name", "roomCode", "createdAt", "seenAt"])
+  matchQueue: table("matchQueue", ["playerId", "name", "roomCode", "createdAt", "seenAt", "proposalWith", "proposalAt", "accepted", "declined", "notice"]),
+  storyRecords: table("storyRecords", ["id", "name", "char", "totalMs", "createdAt"])
 };
 function makeDb() {
   return {
     select() {
-      let tbl, pred = () => true, order = null, lim = Infinity;
+      let tbl, pred = () => true, order = [], lim = Infinity;
       const q = {
         from(t) {
           tbl = t;
@@ -53,22 +54,38 @@ function makeDb() {
           pred = p;
           return q;
         },
-        orderBy(c) {
-          order = c;
+        orderBy(...cs) {
+          order = cs;
           return q;
         },
         limit(n) {
           lim = n;
           let rows = tbl.__rows.filter(pred);
-          if (order)
-            rows = [...rows].sort((a, b) => a[order.key] < b[order.key] ? -1 : 1);
+          if (order.length)
+            rows = [...rows].sort((a, b) => {
+              for (const c of order) {
+                if (a[c.key] < b[c.key])
+                  return -1;
+                if (a[c.key] > b[c.key])
+                  return 1;
+              }
+              return 0;
+            });
           return rows.slice(0, lim);
         },
         then(res, rej) {
           try {
             let rows = tbl.__rows.filter(pred);
-            if (order)
-              rows = [...rows].sort((a, b) => a[order.key] < b[order.key] ? -1 : 1);
+            if (order.length)
+              rows = [...rows].sort((a, b) => {
+                for (const c of order) {
+                  if (a[c.key] < b[c.key])
+                    return -1;
+                  if (a[c.key] > b[c.key])
+                    return 1;
+                }
+                return 0;
+              });
             res(rows.slice(0, lim));
           } catch (e) {
             rej(e);
@@ -110,10 +127,25 @@ function makeDb() {
         set(patch) {
           return {
             where(pred) {
+              const hit = [];
               for (const r of tbl.__rows)
-                if (pred(r))
+                if (pred(r)) {
                   Object.assign(r, patch);
-              return Promise.resolve();
+                  hit.push(r);
+                }
+              return {
+                returning(cols) {
+                  return Promise.resolve(hit.map((r) => {
+                    const o = {};
+                    for (const k of Object.keys(cols))
+                      o[k] = r[cols[k].key];
+                    return o;
+                  }));
+                },
+                then(res) {
+                  res(undefined);
+                }
+              };
             }
           };
         }
@@ -128,6 +160,11 @@ function makeDb() {
       };
     },
     all(query) {
+      if (/FROM story_records/.test(query)) {
+        const srows = schema.storyRecords.__rows;
+        const m = query.match(/total_ms < (\d+)/);
+        return [{ n: m ? srows.filter((r) => r.totalMs < Number(m[1])).length : srows.length }];
+      }
       const rows = schema.onlineResults.__rows;
       if (/COUNT\(\*\) AS n/.test(query))
         return [{ n: rows.length }];
@@ -145,7 +182,7 @@ function makeDb() {
   };
 }
 
-// actions.ts
+// online-v900-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "caos"];
 var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval"];
@@ -183,6 +220,7 @@ var ATTACKS = {
   vineSpit: { dmg: 7, cooldown: 3000, range: 1e5, cost: 0 },
   vineBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
   teleportStart: { dmg: 0, cooldown: 800, range: 1e5, cost: 0 },
+  mirrorLaunch: { dmg: 0, cooldown: 2600, range: 1e5, cost: 0 },
   gust: { dmg: 7, cooldown: 1400, range: 1e5, cost: 0 },
   whirlwind: { dmg: 2, cooldown: 560, range: 1e5, cost: 0 },
   whirlwindBlock: { dmg: 2, cooldown: 2600, range: 1e5, cost: 0, chip: true },
@@ -212,20 +250,20 @@ var ATTACKS = {
   slime: { dmg: 3, cooldown: 1600, range: 1e5, cost: 0 },
   froppyTornado: { dmg: 7, cooldown: 3400, range: 1e5, cost: 0 },
   chaosStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
-  chaosSphere: { dmg: 15, cooldown: 1400, range: 1e5, cost: 0 },
+  chaosSphere: { dmg: 14, cooldown: 1400, range: 1e5, cost: 0 },
   chaosSphereBlock: { dmg: 2, cooldown: 1400, range: 1e5, cost: 0, chip: true },
-  chaosBoom: { dmg: 20, cooldown: 1400, range: 1e5, cost: 0 },
+  chaosBoom: { dmg: 18, cooldown: 1400, range: 1e5, cost: 0 },
   chaosBoomBlock: { dmg: 3, cooldown: 1400, range: 1e5, cost: 0, chip: true },
   chaosServant: { dmg: 11, cooldown: 2200, range: 1e5, cost: 0 },
   chaosServantBlock: { dmg: 2, cooldown: 2200, range: 1e5, cost: 0, chip: true },
-  chaosClone: { dmg: 14, cooldown: 700, range: 1e5, cost: 0 },
+  chaosClone: { dmg: 13, cooldown: 700, range: 1e5, cost: 0 },
   chaosCloneBlock: { dmg: 3, cooldown: 700, range: 1e5, cost: 0, chip: true },
   chaosParalyze: { dmg: 6, cooldown: 3000, range: 1e5, cost: 0 },
   chaosDrag: { dmg: 4, cooldown: 3000, range: 1e5, cost: 0 },
-  chaosSpecialSphere: { dmg: 16, cooldown: 3000, range: 1e5, cost: 0 },
+  chaosSpecialSphere: { dmg: 15, cooldown: 3000, range: 1e5, cost: 0 },
   chaosSpecialBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
   chaosMaxHit: { dmg: 1, cooldown: 60, range: 1e5, cost: 0 },
-  chaosMaxBoom: { dmg: 14, cooldown: 3000, range: 1e5, cost: 0 },
+  chaosMaxBoom: { dmg: 13, cooldown: 3000, range: 1e5, cost: 0 },
   chaosMaxBlock: { dmg: 4, cooldown: 3000, range: 1e5, cost: 0, chip: true }
 };
 var CHAIN = new Set(["lp", "lp2", "lp3", "hk", "hk2", "hk3"]);
@@ -268,6 +306,8 @@ function freshState() {
     matchUid: null,
     resultRecorded: false,
     rtc: { v: 0, offer: null, answer: null, offerSid: null, answerSid: null },
+    dialogueDone: [false, false],
+    dialoguePending: false,
     stage: "random",
     arena: null,
     version: 1
@@ -415,11 +455,11 @@ function view(row, state, you, now) {
     version: state.version
   };
 }
-function saveRoom(ctx, row, state, patch = {}, opts = {}) {
+async function saveRoom(ctx, row, state, patch = {}, opts = {}) {
   const now = Date.now();
   state.version += 1;
   const serialized = JSON.stringify(state);
-  ctx.db().update(schema.rooms).set({ ...patch, state: serialized, updatedAt: now }).where(eq(schema.rooms.code, row.code));
+  await ctx.db().update(schema.rooms).set({ ...patch, state: serialized, updatedAt: now }).where(eq(schema.rooms.code, row.code));
   Object.assign(row, patch, { state: serialized, updatedAt: now });
   if (opts.invalidate !== false)
     ctx.invalidateQueries();
@@ -427,11 +467,11 @@ function saveRoom(ctx, row, state, patch = {}, opts = {}) {
 function makeMatchUid() {
   return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
-function recordOnlineResult(ctx, row, state) {
+async function recordOnlineResult(ctx, row, state) {
   if (state.resultRecorded || state.winner == null || !row.p1Char || !row.p2Char)
     return;
   const matchKey = state.matchUid ?? `legado:${row.code}:${row.createdAt}`;
-  ctx.db().insert(schema.onlineResults).values({
+  await ctx.db().insert(schema.onlineResults).values({
     matchKey,
     p1Char: row.p1Char,
     p2Char: row.p2Char,
@@ -441,7 +481,7 @@ function recordOnlineResult(ctx, row, state) {
   }).onConflictDoNothing();
   state.resultRecorded = true;
 }
-function evaluate(ctx, row, state) {
+async function evaluate(ctx, row, state) {
   const now = Date.now();
   if (row.phase === "round_end" && now >= state.phaseEndsAt) {
     state.hp = [100, 100];
@@ -462,7 +502,7 @@ function evaluate(ctx, row, state) {
     state.endReason = null;
     state.snap = [null, null];
     state.roundStartAt = now + 2400;
-    saveRoom(ctx, row, state, { phase: "fight" });
+    await saveRoom(ctx, row, state, { phase: "fight" });
     return;
   }
   if (row.phase === "fight" && state.roundStartAt > 0 && now > state.roundStartAt + ROUND_MS) {
@@ -470,10 +510,10 @@ function evaluate(ctx, row, state) {
       state.roundWinner = null;
       state.endReason = "draw";
       state.phaseEndsAt = now + 3400;
-      saveRoom(ctx, row, state, { phase: "round_end" });
+      await saveRoom(ctx, row, state, { phase: "round_end" });
     } else {
       const winner = (state.hp[0] ?? 0) > (state.hp[1] ?? 0) ? 0 : 1;
-      endRound(ctx, row, state, winner, "time");
+      await endRound(ctx, row, state, winner, "time");
     }
     return;
   }
@@ -485,32 +525,32 @@ function evaluate(ctx, row, state) {
         state.winner = other;
         state.endReason = "disconnect";
         if (row.phase === "fight" || row.phase === "round_end") {
-          recordOnlineResult(ctx, row, state);
+          await recordOnlineResult(ctx, row, state);
         }
-        saveRoom(ctx, row, state, { phase: "finished" });
+        await saveRoom(ctx, row, state, { phase: "finished" });
         return;
       }
     }
   }
 }
-function endRound(ctx, row, state, winner, reason) {
+async function endRound(ctx, row, state, winner, reason) {
   const now = Date.now();
   state.wins[winner] = (state.wins[winner] ?? 0) + 1;
   state.roundWinner = winner;
   state.endReason = reason;
   if ((state.wins[winner] ?? 0) >= 2) {
     state.winner = winner;
-    recordOnlineResult(ctx, row, state);
-    saveRoom(ctx, row, state, { phase: "finished" });
+    await recordOnlineResult(ctx, row, state);
+    await saveRoom(ctx, row, state, { phase: "finished" });
   } else {
     const perfect = reason === "ko" && (state.hp[winner] ?? 0) >= 99.99;
     state.phaseEndsAt = now + (perfect ? 6200 : 5100);
-    saveRoom(ctx, row, state, { phase: "round_end" });
+    await saveRoom(ctx, row, state, { phase: "round_end" });
   }
 }
-function loadRoom(ctx, code, playerId, opts = {}) {
+async function loadRoom(ctx, code, playerId, opts = {}) {
   const db = ctx.db();
-  const rows = db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
+  const rows = await db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
   const row = rows[0];
   if (!row)
     throw new Error("Sala não encontrada. Confira o código.");
@@ -520,16 +560,16 @@ function loadRoom(ctx, code, playerId, opts = {}) {
   const now = Date.now();
   const patch = you === 0 ? { p1Seen: now } : { p2Seen: now };
   if (opts.touch !== false) {
-    db.update(schema.rooms).set(patch).where(eq(schema.rooms.code, code));
+    await db.update(schema.rooms).set(patch).where(eq(schema.rooms.code, code));
   }
   Object.assign(row, patch);
   const state = parseState(row);
-  evaluate(ctx, row, state);
+  await evaluate(ctx, row, state);
   return { row, state, you };
 }
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function reloadRoom(ctx, code) {
-  const rows = ctx.db().select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
+async function reloadRoom(ctx, code) {
+  const rows = await ctx.db().select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
   const row = rows[0];
   if (!row)
     return null;
@@ -542,13 +582,13 @@ function makeCode() {
     code += alphabet[Math.floor(Math.random() * alphabet.length)];
   return code;
 }
-function createRoomRow(ctx, p1Id, p1Name, p2, stage) {
+async function createRoomRow(ctx, p1Id, p1Name, p2, stage) {
   const db = ctx.db();
   const now = Date.now();
-  db.delete(schema.rooms).where(lt(schema.rooms.updatedAt, now - 2 * 60 * 60 * 1000));
+  await db.delete(schema.rooms).where(lt(schema.rooms.updatedAt, now - 2 * 60 * 60 * 1000));
   for (let attempt = 0;attempt < 8; attempt++) {
     const code = makeCode();
-    const existing = db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
+    const existing = await db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
     if (existing.length)
       continue;
     const row = {
@@ -566,7 +606,7 @@ function createRoomRow(ctx, p1Id, p1Name, p2, stage) {
       createdAt: now,
       updatedAt: now
     };
-    db.insert(schema.rooms).values(row);
+    await db.insert(schema.rooms).values(row);
     ctx.invalidateQueries();
     return row;
   }
@@ -662,10 +702,10 @@ function tView(row, state, you, roomPhases, roomConnected) {
     version: state.version
   };
 }
-function saveTournament(ctx, row, state, opts = {}) {
+async function saveTournament(ctx, row, state, opts = {}) {
   state.version += 1;
   const now = Date.now();
-  ctx.db().update(schema.tournaments).set({ phase: row.phase, state: JSON.stringify(state), updatedAt: now }).where(eq(schema.tournaments.code, row.code));
+  await ctx.db().update(schema.tournaments).set({ phase: row.phase, state: JSON.stringify(state), updatedAt: now }).where(eq(schema.tournaments.code, row.code));
   row.state = JSON.stringify(state);
   row.updatedAt = now;
   if (opts.invalidate !== false)
@@ -679,7 +719,7 @@ function completeTMatch(state, match, winner, winnerChar) {
   if (loser != null && state.players[loser])
     state.players[loser].eliminated = true;
 }
-function evaluateTournament(ctx, row, state) {
+async function evaluateTournament(ctx, row, state) {
   const roomPhases = new Map;
   const roomConnected = new Set;
   let changed = false;
@@ -691,14 +731,14 @@ function evaluateTournament(ctx, row, state) {
     let iterChanged = false;
     for (const match of state.matches) {
       if (match.status === "ready" && match.roomCode && match.p1 != null && match.p2 != null) {
-        const rows = db.select().from(schema.rooms).where(eq(schema.rooms.code, match.roomCode)).limit(1);
+        const rows = await db.select().from(schema.rooms).where(eq(schema.rooms.code, match.roomCode)).limit(1);
         const roomRow = rows[0];
         if (!roomRow) {
           match.roomCode = null;
           iterChanged = true;
         } else {
           const roomState = parseState(roomRow);
-          evaluate(ctx, roomRow, roomState);
+          await evaluate(ctx, roomRow, roomState);
           roomPhases.set(match.id, roomRow.phase);
           const now = Date.now();
           if (now - roomRow.p1Seen < DISCONNECT_MS)
@@ -715,9 +755,9 @@ function evaluateTournament(ctx, row, state) {
             roomState.winner = winnerSide;
             roomState.endReason = "leave";
             if (roomRow.phase === "fight" || roomRow.phase === "round_end") {
-              recordOnlineResult(ctx, roomRow, roomState);
+              await recordOnlineResult(ctx, roomRow, roomState);
             }
-            saveRoom(ctx, roomRow, roomState, { phase: "finished" });
+            await saveRoom(ctx, roomRow, roomState, { phase: "finished" });
             roomPhases.set(match.id, "finished");
             completeTMatch(state, match, winnerSide === 0 ? match.p1 : match.p2, winnerSide === 0 ? roomRow.p1Char : roomRow.p2Char);
             iterChanged = true;
@@ -729,7 +769,7 @@ function evaluateTournament(ctx, row, state) {
             const winnerSide = p1Ready !== p2Ready ? p1Ready ? 0 : 1 : p1Here !== p2Here ? p1Here ? 0 : 1 : 0;
             roomState.winner = winnerSide;
             roomState.endReason = "disconnect";
-            saveRoom(ctx, roomRow, roomState, { phase: "finished" });
+            await saveRoom(ctx, roomRow, roomState, { phase: "finished" });
             roomPhases.set(match.id, "finished");
             completeTMatch(state, match, winnerSide === 0 ? match.p1 : match.p2, winnerSide === 0 ? roomRow.p1Char : roomRow.p2Char);
             iterChanged = true;
@@ -770,7 +810,7 @@ function evaluateTournament(ctx, row, state) {
       if (match.status === "ready" && !match.roomCode && match.p1 != null && match.p2 != null && !state.players[match.p1]?.left && !state.players[match.p2]?.left) {
         const a = state.players[match.p1];
         const b = state.players[match.p2];
-        const roomRow = createRoomRow(ctx, a.id, a.name, { id: b.id, name: b.name }, "random");
+        const roomRow = await createRoomRow(ctx, a.id, a.name, { id: b.id, name: b.name }, "random");
         match.roomCode = roomRow.code;
         roomPhases.set(match.id, roomRow.phase);
         iterChanged = true;
@@ -782,11 +822,11 @@ function evaluateTournament(ctx, row, state) {
       break;
   }
   if (changed)
-    saveTournament(ctx, row, state);
+    await saveTournament(ctx, row, state);
   return { roomPhases, roomConnected, changed };
 }
-function loadTournament(ctx, code, playerId) {
-  const rows = ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
+async function loadTournament(ctx, code, playerId) {
+  const rows = await ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
   const row = rows[0];
   if (!row)
     throw new Error("Campeonato não encontrado. Confira o código.");
@@ -795,9 +835,9 @@ function loadTournament(ctx, code, playerId) {
   if (you < 0)
     throw new Error("Você não está neste campeonato.");
   state.players[you].seenAt = Date.now();
-  const { roomPhases, roomConnected, changed } = evaluateTournament(ctx, row, state);
+  const { roomPhases, roomConnected, changed } = await evaluateTournament(ctx, row, state);
   if (!changed)
-    saveTournament(ctx, row, state, { invalidate: false });
+    await saveTournament(ctx, row, state, { invalidate: false });
   return { row, state, you, roomPhases, roomConnected };
 }
 function buildBracket(state) {
@@ -868,13 +908,183 @@ var playerArgs = {
   playerId: z.string().min(8).max(64),
   name: z.string().trim().min(1).max(18)
 };
+var PROPOSAL_TTL_MS = 20000;
+var PROPOSAL_STALE_MS = 1e4;
+var QUEUE_FRESH_MS = 12000;
+var queueViewSchema = z.object({
+  status: z.enum(["waiting", "found", "matched", "none"]),
+  code: z.string().nullable(),
+  opponentName: z.string().nullable(),
+  youAccepted: z.boolean(),
+  opponentAccepted: z.boolean(),
+  expiresInMs: z.number().int().nullable(),
+  notice: z.enum(["declined", "expired", "left"]).nullable()
+});
+var queueNone = () => ({
+  status: "none",
+  code: null,
+  opponentName: null,
+  youAccepted: false,
+  opponentAccepted: false,
+  expiresInMs: null,
+  notice: null
+});
+function parseDeclined(row) {
+  try {
+    const raw = JSON.parse(row.declined);
+    return Array.isArray(raw) ? raw.filter((v) => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function declinedWith(row, otherId) {
+  const list = parseDeclined(row).filter((id) => id !== otherId);
+  list.push(otherId);
+  return JSON.stringify(list.slice(-24));
+}
+async function getQueueRow(ctx, playerId) {
+  const rows = await ctx.db().select().from(schema.matchQueue).where(eq(schema.matchQueue.playerId, playerId)).limit(1);
+  return rows[0] ?? null;
+}
+async function clearProposal(ctx, me, other, mutualDecline, otherNotice = null) {
+  const db = ctx.db();
+  const myPatch = {
+    proposalWith: null,
+    proposalAt: null,
+    accepted: 0,
+    ...mutualDecline && other ? { declined: declinedWith(me, other.playerId) } : {}
+  };
+  await db.update(schema.matchQueue).set(myPatch).where(eq(schema.matchQueue.playerId, me.playerId));
+  if (other && other.proposalWith === me.playerId) {
+    await db.update(schema.matchQueue).set({
+      proposalWith: null,
+      proposalAt: null,
+      accepted: 0,
+      notice: otherNotice,
+      ...mutualDecline ? { declined: declinedWith(other, me.playerId) } : {}
+    }).where(and(eq(schema.matchQueue.playerId, other.playerId), eq(schema.matchQueue.proposalWith, me.playerId)));
+  }
+  return { ...me, ...myPatch };
+}
+async function dissolveBrokenProposal(ctx, me, now) {
+  if (me.roomCode)
+    return { me, notice: null };
+  if (!me.proposalWith) {
+    if (me.notice === "declined" || me.notice === "expired" || me.notice === "left") {
+      const notice = me.notice;
+      await ctx.db().update(schema.matchQueue).set({ notice: null }).where(eq(schema.matchQueue.playerId, me.playerId));
+      return { me: { ...me, notice: null }, notice };
+    }
+    return { me, notice: null };
+  }
+  const other = await getQueueRow(ctx, me.proposalWith);
+  if (!other) {
+    return { me: await clearProposal(ctx, me, null, false), notice: "left" };
+  }
+  if (other.roomCode) {
+    if (other.proposalWith === me.playerId) {
+      await ctx.db().update(schema.matchQueue).set({ roomCode: other.roomCode, proposalWith: null, proposalAt: null }).where(eq(schema.matchQueue.playerId, me.playerId));
+      return { me: { ...me, roomCode: other.roomCode, proposalWith: null, proposalAt: null }, notice: null };
+    }
+    return { me: await clearProposal(ctx, me, null, false), notice: "left" };
+  }
+  if (other.proposalWith !== me.playerId) {
+    return { me: await clearProposal(ctx, me, null, true), notice: "declined" };
+  }
+  if (now - (me.proposalAt ?? 0) > PROPOSAL_TTL_MS) {
+    return { me: await clearProposal(ctx, me, other, true, "expired"), notice: "expired" };
+  }
+  if (now - other.seenAt > PROPOSAL_STALE_MS) {
+    return { me: await clearProposal(ctx, me, other, true, "left"), notice: "left" };
+  }
+  return { me, notice: null };
+}
+async function tryPair(ctx, me, now) {
+  if (me.roomCode || me.proposalWith)
+    return me;
+  const db = ctx.db();
+  const myDeclined = new Set(parseDeclined(me));
+  const candidates = await db.select().from(schema.matchQueue).where(and(ne(schema.matchQueue.playerId, me.playerId), isNull(schema.matchQueue.roomCode), isNull(schema.matchQueue.proposalWith))).orderBy(asc(schema.matchQueue.createdAt)).limit(24);
+  for (const other of candidates) {
+    if (now - other.seenAt > QUEUE_FRESH_MS)
+      continue;
+    if (myDeclined.has(other.playerId))
+      continue;
+    if (parseDeclined(other).includes(me.playerId))
+      continue;
+    const claimed = await db.update(schema.matchQueue).set({ proposalWith: me.playerId, proposalAt: now, accepted: 0, notice: null }).where(and(eq(schema.matchQueue.playerId, other.playerId), isNull(schema.matchQueue.proposalWith), isNull(schema.matchQueue.roomCode))).returning({ playerId: schema.matchQueue.playerId });
+    if (!claimed.length)
+      continue;
+    const mine = await db.update(schema.matchQueue).set({ proposalWith: other.playerId, proposalAt: now, accepted: 0, notice: null }).where(and(eq(schema.matchQueue.playerId, me.playerId), isNull(schema.matchQueue.proposalWith), isNull(schema.matchQueue.roomCode))).returning({ playerId: schema.matchQueue.playerId });
+    if (!mine.length) {
+      await db.update(schema.matchQueue).set({ proposalWith: null, proposalAt: null, accepted: 0 }).where(and(eq(schema.matchQueue.playerId, other.playerId), eq(schema.matchQueue.proposalWith, me.playerId)));
+      return await getQueueRow(ctx, me.playerId) ?? me;
+    }
+    ctx.invalidateQueries();
+    return { ...me, proposalWith: other.playerId, proposalAt: now, accepted: 0, notice: null };
+  }
+  return me;
+}
+async function maybeCreateMatchRoom(ctx, me, other) {
+  if (me.roomCode)
+    return me.roomCode;
+  if (other.roomCode)
+    return other.roomCode;
+  if (!me.accepted || !other.accepted)
+    return null;
+  const host = me.createdAt <= other.createdAt ? me : other;
+  const guest = host === me ? other : me;
+  const row = await createRoomRow(ctx, host.playerId, host.name, { id: guest.playerId, name: guest.name });
+  const db = ctx.db();
+  const now = Date.now();
+  await db.update(schema.matchQueue).set({ roomCode: row.code, proposalWith: null, proposalAt: null, notice: null, seenAt: now }).where(eq(schema.matchQueue.playerId, me.playerId));
+  await db.update(schema.matchQueue).set({ roomCode: row.code, proposalWith: null, proposalAt: null, notice: null, seenAt: now }).where(eq(schema.matchQueue.playerId, other.playerId));
+  ctx.invalidateQueries();
+  return row.code;
+}
+async function queueView(ctx, me, now, notice) {
+  if (me.roomCode) {
+    return {
+      status: "matched",
+      code: me.roomCode,
+      opponentName: null,
+      youAccepted: true,
+      opponentAccepted: true,
+      expiresInMs: null,
+      notice: null
+    };
+  }
+  if (me.proposalWith) {
+    const other = await getQueueRow(ctx, me.proposalWith);
+    if (other) {
+      return {
+        status: "found",
+        code: null,
+        opponentName: other.name,
+        youAccepted: me.accepted === 1,
+        opponentAccepted: other.accepted === 1,
+        expiresInMs: Math.max(0, (me.proposalAt ?? now) + PROPOSAL_TTL_MS - now),
+        notice: null
+      };
+    }
+  }
+  return {
+    status: "waiting",
+    code: null,
+    opponentName: null,
+    youAccepted: false,
+    opponentAccepted: false,
+    expiresInMs: null,
+    notice
+  };
+}
 var Actions = {
   createRoom: defineAction({
     description: "Cria uma sala online e devolve o código de 6 caracteres para compartilhar.",
     request: z.object({ ...playerArgs, stage: z.enum(STAGE_CHOICES).optional() }),
     response: z.object({ code: z.string() }),
-    handler(ctx, args) {
-      const row = createRoomRow(ctx, args.playerId, args.name, undefined, args.stage);
+    async handler(ctx, args) {
+      const row = await createRoomRow(ctx, args.playerId, args.name, undefined, args.stage);
       return { code: row.code };
     }
   }),
@@ -882,16 +1092,16 @@ var Actions = {
     description: "Entra numa sala online pelo código compartilhado.",
     request: z.object({ ...playerArgs, code: z.string().trim().min(4).max(8) }),
     response: roomViewSchema,
-    handler(ctx, args) {
+    async handler(ctx, args) {
       const db = ctx.db();
       const code = args.code.toUpperCase();
-      const rows = db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
+      const rows = await db.select().from(schema.rooms).where(eq(schema.rooms.code, code)).limit(1);
       const row = rows[0];
       if (!row)
         throw new Error("Sala não encontrada. Confira o código.");
       const now = Date.now();
       if (row.p1Id === args.playerId || row.p2Id === args.playerId) {
-        const loaded = loadRoom(ctx, code, args.playerId);
+        const loaded = await loadRoom(ctx, code, args.playerId);
         return view(loaded.row, loaded.state, loaded.you, now);
       }
       if (row.p2Id)
@@ -899,7 +1109,7 @@ var Actions = {
       if (now - row.p1Seen > 60000)
         throw new Error("O dono da sala saiu. Peça um código novo.");
       const state = parseState(row);
-      saveRoom(ctx, row, state, {
+      await saveRoom(ctx, row, state, {
         p2Id: args.playerId,
         p2Name: args.name,
         p2Seen: now,
@@ -909,63 +1119,138 @@ var Actions = {
     }
   }),
   quickMatch: defineAction({
-    description: "Busca rápida: entra na fila e pareia com outro jogador que esteja buscando.",
+    description: "Busca rápida: entra na fila e, ao encontrar outro jogador, propõe a luta mostrando o nome dele — só pareia quando os dois aceitam.",
     request: z.object(playerArgs),
-    response: z.object({ status: z.enum(["waiting", "matched"]), code: z.string().nullable() }),
-    handler(ctx, args) {
+    response: queueViewSchema,
+    async handler(ctx, args) {
       const db = ctx.db();
       const now = Date.now();
-      const mine = db.select().from(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId)).limit(1);
-      if (mine[0]?.roomCode)
-        return { status: "matched", code: mine[0].roomCode };
-      db.delete(schema.matchQueue).where(lt(schema.matchQueue.seenAt, now - 15000));
-      const others = db.select().from(schema.matchQueue).where(and(ne(schema.matchQueue.playerId, args.playerId), isNull(schema.matchQueue.roomCode))).orderBy(asc(schema.matchQueue.createdAt)).limit(1);
-      const other = others[0];
-      if (other) {
-        const row = createRoomRow(ctx, other.playerId, other.name, { id: args.playerId, name: args.name });
-        db.update(schema.matchQueue).set({ roomCode: row.code, seenAt: now }).where(eq(schema.matchQueue.playerId, other.playerId));
-        db.delete(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId));
-        ctx.invalidateQueries();
-        return { status: "matched", code: row.code };
-      }
-      if (mine[0]) {
-        db.update(schema.matchQueue).set({ name: args.name, seenAt: now }).where(eq(schema.matchQueue.playerId, args.playerId));
+      let me = await getQueueRow(ctx, args.playerId);
+      if (me?.roomCode)
+        return queueView(ctx, me, now, null);
+      await db.delete(schema.matchQueue).where(and(ne(schema.matchQueue.playerId, args.playerId), lt(schema.matchQueue.seenAt, now - 15000), isNull(schema.matchQueue.roomCode)));
+      if (me && now - me.seenAt > 60000) {
+        const fresh = {
+          ...me,
+          name: args.name,
+          roomCode: null,
+          createdAt: now,
+          seenAt: now,
+          proposalWith: null,
+          proposalAt: null,
+          accepted: 0,
+          declined: "[]",
+          notice: null
+        };
+        await db.update(schema.matchQueue).set(fresh).where(eq(schema.matchQueue.playerId, args.playerId));
+        me = fresh;
+      } else if (me) {
+        await db.update(schema.matchQueue).set({ name: args.name, seenAt: now }).where(eq(schema.matchQueue.playerId, args.playerId));
+        me = { ...me, name: args.name, seenAt: now };
       } else {
-        db.insert(schema.matchQueue).values({
+        me = {
           playerId: args.playerId,
           name: args.name,
           roomCode: null,
           createdAt: now,
-          seenAt: now
-        });
+          seenAt: now,
+          proposalWith: null,
+          proposalAt: null,
+          accepted: 0,
+          declined: "[]",
+          notice: null
+        };
+        await db.insert(schema.matchQueue).values(me);
       }
+      const dissolved = await dissolveBrokenProposal(ctx, me, now);
+      me = await tryPair(ctx, dissolved.me, now);
       ctx.invalidateQueries();
-      return { status: "waiting", code: null };
+      return queueView(ctx, me, now, dissolved.notice);
     }
   }),
   queueStatus: defineAction({
-    description: "Consulta a busca rápida (heartbeat) e avisa quando um oponente é encontrado.",
+    description: "Consulta a busca rápida (heartbeat): avisa quando um oponente é encontrado, se ele já aceitou e quando os dois aceitam.",
     request: z.object({ playerId: z.string().min(8).max(64) }),
-    response: z.object({ status: z.enum(["waiting", "matched", "none"]), code: z.string().nullable() }),
-    handler(ctx, args) {
+    response: queueViewSchema,
+    async handler(ctx, args) {
+      const now = Date.now();
+      const row = await getQueueRow(ctx, args.playerId);
+      if (!row)
+        return queueNone();
+      await ctx.db().update(schema.matchQueue).set({ seenAt: now }).where(eq(schema.matchQueue.playerId, args.playerId));
+      let me = { ...row, seenAt: now };
+      if (me.roomCode)
+        return queueView(ctx, me, now, null);
+      const dissolved = await dissolveBrokenProposal(ctx, me, now);
+      me = dissolved.me;
+      if (me.proposalWith && me.accepted) {
+        const other = await getQueueRow(ctx, me.proposalWith);
+        if (other?.accepted) {
+          const code = await maybeCreateMatchRoom(ctx, me, other);
+          if (code)
+            return queueView(ctx, { ...me, roomCode: code }, now, null);
+        }
+      }
+      me = await tryPair(ctx, me, now);
+      return queueView(ctx, me, now, dissolved.notice);
+    }
+  }),
+  respondMatch: defineAction({
+    description: "Responde à proposta da busca rápida: aceitar a luta com o jogador encontrado ou continuar buscando outro.",
+    request: z.object({
+      playerId: z.string().min(8).max(64),
+      accept: z.boolean()
+    }),
+    response: queueViewSchema,
+    async handler(ctx, args) {
       const db = ctx.db();
       const now = Date.now();
-      const rows = db.select().from(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId)).limit(1);
-      const row = rows[0];
+      const row = await getQueueRow(ctx, args.playerId);
       if (!row)
-        return { status: "none", code: null };
-      db.update(schema.matchQueue).set({ seenAt: now }).where(eq(schema.matchQueue.playerId, args.playerId));
-      if (row.roomCode)
-        return { status: "matched", code: row.roomCode };
-      return { status: "waiting", code: null };
+        return queueNone();
+      await db.update(schema.matchQueue).set({ seenAt: now }).where(eq(schema.matchQueue.playerId, args.playerId));
+      let me = { ...row, seenAt: now };
+      if (me.roomCode)
+        return queueView(ctx, me, now, null);
+      const dissolved = await dissolveBrokenProposal(ctx, me, now);
+      me = dissolved.me;
+      if (!me.proposalWith) {
+        me = await tryPair(ctx, me, now);
+        return queueView(ctx, me, now, dissolved.notice);
+      }
+      const other = await getQueueRow(ctx, me.proposalWith);
+      if (!other) {
+        me = await clearProposal(ctx, me, null, false);
+        me = await tryPair(ctx, me, now);
+        return queueView(ctx, me, now, "left");
+      }
+      if (!args.accept) {
+        me = await clearProposal(ctx, me, other, true, "declined");
+        me = await tryPair(ctx, me, now);
+        ctx.invalidateQueries();
+        return queueView(ctx, me, now, null);
+      }
+      await db.update(schema.matchQueue).set({ accepted: 1, seenAt: now }).where(and(eq(schema.matchQueue.playerId, me.playerId), eq(schema.matchQueue.proposalWith, other.playerId)));
+      me = { ...me, accepted: 1, seenAt: now };
+      const freshOther = await getQueueRow(ctx, other.playerId) ?? other;
+      const code = await maybeCreateMatchRoom(ctx, me, freshOther);
+      if (code)
+        return queueView(ctx, { ...me, roomCode: code }, now, null);
+      ctx.invalidateQueries();
+      return queueView(ctx, me, now, null);
     }
   }),
   cancelQueue: defineAction({
-    description: "Sai da fila de busca rápida.",
+    description: "Sai da fila de busca rápida (se havia proposta, o outro volta a buscar).",
     request: z.object({ playerId: z.string().min(8).max(64) }),
     response: z.object({ ok: z.literal(true) }),
-    handler(ctx, args) {
-      ctx.db().delete(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId));
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const me = await getQueueRow(ctx, args.playerId);
+      if (me?.proposalWith && !me.roomCode) {
+        await db.update(schema.matchQueue).set({ proposalWith: null, proposalAt: null, accepted: 0, notice: "left" }).where(and(eq(schema.matchQueue.playerId, me.proposalWith), eq(schema.matchQueue.proposalWith, args.playerId)));
+      }
+      await db.delete(schema.matchQueue).where(eq(schema.matchQueue.playerId, args.playerId));
       ctx.invalidateQueries();
       return { ok: true };
     }
@@ -981,18 +1266,18 @@ var Actions = {
     response: roomViewSchema,
     async handler(ctx, args) {
       const code = args.code.toUpperCase();
-      let { row, state, you } = loadRoom(ctx, code, args.playerId);
+      let { row, state, you } = await loadRoom(ctx, code, args.playerId);
       const waitMs = args.waitMs ?? 0;
       if (waitMs > 0 && args.sinceVersion != null && state.version === args.sinceVersion) {
         const deadline = Date.now() + waitMs;
         while (Date.now() < deadline) {
           await sleep(35);
-          const fresh = reloadRoom(ctx, code);
+          const fresh = await reloadRoom(ctx, code);
           if (!fresh)
             break;
           row = fresh.row;
           state = fresh.state;
-          evaluate(ctx, row, state);
+          await evaluate(ctx, row, state);
           if (state.version !== args.sinceVersion)
             break;
         }
@@ -1010,8 +1295,8 @@ var Actions = {
       data: z.string().min(10).max(16000)
     }),
     response: rtcSchema,
-    handler(ctx, args) {
-      const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+    async handler(ctx, args) {
+      const { row, state, you } = await loadRoom(ctx, args.code.toUpperCase(), args.playerId);
       if (!state.rtc)
         state.rtc = emptyRtc();
       if (args.kind === "offer") {
@@ -1034,7 +1319,7 @@ var Actions = {
         state.rtc.answerSid = args.sid;
       }
       state.rtc.v += 1;
-      saveRoom(ctx, row, state, {}, { invalidate: false });
+      await saveRoom(ctx, row, state, {}, { invalidate: false });
       return state.rtc;
     }
   }),
@@ -1046,14 +1331,14 @@ var Actions = {
       stage: z.enum(STAGE_CHOICES)
     }),
     response: roomViewSchema,
-    handler(ctx, args) {
-      const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+    async handler(ctx, args) {
+      const { row, state, you } = await loadRoom(ctx, args.code.toUpperCase(), args.playerId);
       if (you !== 0)
         return view(row, state, you, Date.now());
       if (row.phase !== "waiting" && row.phase !== "select")
         return view(row, state, you, Date.now());
       state.stage = args.stage;
-      saveRoom(ctx, row, state);
+      await saveRoom(ctx, row, state);
       return view(row, state, you, Date.now());
     }
   }),
@@ -1065,8 +1350,8 @@ var Actions = {
       char: z.enum(CHARS)
     }),
     response: roomViewSchema,
-    handler(ctx, args) {
-      const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+    async handler(ctx, args) {
+      const { row, state, you } = await loadRoom(ctx, args.code.toUpperCase(), args.playerId);
       if (row.phase !== "select")
         return view(row, state, you, Date.now());
       const patch = you === 0 ? { p1Char: args.char } : { p2Char: args.char };
@@ -1078,12 +1363,36 @@ var Actions = {
         fresh.stage = state.stage;
         fresh.arena = resolveArena(state.stage);
         fresh.matchUid = makeMatchUid();
-        fresh.roundStartAt = Date.now() + 4600;
-        saveRoom(ctx, row, fresh, { ...patch, phase: "fight" });
+        fresh.dialoguePending = true;
+        fresh.roundStartAt = Date.now() + 11000;
+        await saveRoom(ctx, row, fresh, { ...patch, phase: "fight" });
         return view(row, fresh, you, Date.now());
       }
-      saveRoom(ctx, row, state, patch);
+      await saveRoom(ctx, row, state, patch);
       return view(row, state, you, Date.now());
+    }
+  }),
+  dialogueDone: defineAction({
+    description: "Avisa que este jogador terminou ou pulou o diálogo de entrada; quando os dois terminam, o ROUND 1 começa logo.",
+    request: z.object({
+      code: z.string().min(4).max(8),
+      playerId: z.string().min(8).max(64)
+    }),
+    response: roomViewSchema,
+    async handler(ctx, args) {
+      const { row, state, you } = await loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+      const now = Date.now();
+      if (row.phase === "fight" && state.dialoguePending) {
+        state.dialogueDone[you] = true;
+        if (state.dialogueDone[0] && state.dialogueDone[1]) {
+          state.dialoguePending = false;
+          if (now < state.roundStartAt) {
+            state.roundStartAt = Math.min(state.roundStartAt, now + 2000);
+          }
+        }
+        await saveRoom(ctx, row, state);
+      }
+      return view(row, state, you, now);
     }
   }),
   sendState: defineAction({
@@ -1094,12 +1403,12 @@ var Actions = {
       snap: snapSchema,
       waitMs: z.number().int().min(0).max(450).optional(),
       rtcKnown: z.number().int().optional(),
-      hits: z.array(z.enum(["lp", "lp2", "lp3", "hp", "lk", "hk", "hk2", "hk3", "sweep", "special", "freeze", "kissStart", "kiss", "kissBlock", "rainStart", "rain", "rainBlock", "gardenStart", "thorn", "thornBlock", "flake", "seed", "maxStart", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "teleportStart", "gust", "whirlwind", "whirlwindBlock", "channelStart", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "crystalPath", "pillar", "pillarBlock", "laserStart", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "froppyStart", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"])).max(8)
+      hits: z.array(z.enum(["lp", "lp2", "lp3", "hp", "lk", "hk", "hk2", "hk3", "sweep", "special", "freeze", "kissStart", "kiss", "kissBlock", "rainStart", "rain", "rainBlock", "gardenStart", "thorn", "thornBlock", "flake", "seed", "maxStart", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "teleportStart", "mirrorLaunch", "gust", "whirlwind", "whirlwindBlock", "channelStart", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "crystalPath", "pillar", "pillarBlock", "laserStart", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "froppyStart", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"])).max(8)
     }),
     response: syncViewSchema,
     async handler(ctx, args) {
       const code = args.code.toUpperCase();
-      let { row, state, you } = loadRoom(ctx, code, args.playerId, { touch: false });
+      let { row, state, you } = await loadRoom(ctx, code, args.playerId, { touch: false });
       const now = Date.now();
       const foe = 1 - you;
       const foeSnapAtEntry = state.snap[foe]?.at ?? 0;
@@ -1148,6 +1457,27 @@ var Actions = {
             state.protectedUntil[you] = now + 540;
             state.protectedKind[you] = "teleport";
             state.juggleUsed[you] = true;
+            continue;
+          }
+          if (hit.type === "mirrorLaunch") {
+            const myChar = you === 0 ? row.p1Char : row.p2Char;
+            if (myChar !== "imperatriz")
+              continue;
+            if ((state.protectedUntil[foe] ?? 0) > now)
+              continue;
+            const foeSnapM = state.snap[foe];
+            if (foeSnapM) {
+              if (Math.abs(args.snap.x - foeSnapM.x) > 320)
+                continue;
+              if (foeSnapM.y > 300)
+                continue;
+            }
+            if (!state.lastHitAt[you])
+              state.lastHitAt[you] = {};
+            state.lastHitAt[you][hit.type] = now;
+            state.protectedUntil[foe] = now + 1750;
+            state.protectedKind[foe] = "corner";
+            state.juggleUsed[foe] = true;
             continue;
           }
           if (DODGEABLE.has(hit.type) && (state.dodgeUntil?.[foe] ?? 0) > now)
@@ -1236,9 +1566,14 @@ var Actions = {
           } else if (hit.type === "freeze" && !blocked && !followUpMagic) {
             state.physCount[you] = 0;
           }
-          if (!blocked && (["kiss", "sphereBoom", "rushBoom", "vineSpit", "laserHit", "stormReflect", "chaosBoom", "chaosClone", "chaosSpecialSphere", "chaosMaxBoom"].includes(hit.type) || hit.type.startsWith("beam"))) {
+          if (!blocked && (["kiss", "sphereBoom", "rushBoom", "vineSpit", "laserHit", "stormReflect"].includes(hit.type) || hit.type.startsWith("beam"))) {
             state.protectedUntil[foe] = Math.max(state.protectedUntil[foe] ?? 0, now + 1550);
             state.protectedKind[foe] = "down";
+            state.juggleUsed[foe] = true;
+          }
+          if (!blocked && ["chaosBoom", "chaosClone", "chaosServant", "chaosSpecialSphere", "chaosMaxBoom"].includes(hit.type)) {
+            state.protectedUntil[foe] = Math.max(state.protectedUntil[foe] ?? 0, now + 1750);
+            state.protectedKind[foe] = "corner";
             state.juggleUsed[foe] = true;
           }
           let dmg = blocked ? Math.max(1, Math.ceil(baseDmg * 0.1)) : baseDmg;
@@ -1286,14 +1621,14 @@ var Actions = {
             state.meter[foe] = Math.min(500, (state.meter[foe] ?? 0) + foeGain);
           }
           if ((state.hp[foe] ?? 0) <= 0) {
-            endRound(ctx, row, state, you, "ko");
+            await endRound(ctx, row, state, you, "ko");
             return syncView(row, state, you, Date.now(), rtcOpts());
           }
         }
       }
       if (changed) {
         const seenPatch = you === 0 ? { p1Seen: now } : { p2Seen: now };
-        saveRoom(ctx, row, state, seenPatch, { invalidate: false });
+        await saveRoom(ctx, row, state, seenPatch, { invalidate: false });
       }
       let waited = 0;
       const waitMs = args.waitMs ?? 0;
@@ -1302,12 +1637,12 @@ var Actions = {
         const deadline = waitStart + waitMs;
         while (Date.now() < deadline) {
           await sleep(30);
-          const fresh = reloadRoom(ctx, code);
+          const fresh = await reloadRoom(ctx, code);
           if (!fresh)
             break;
           row = fresh.row;
           state = fresh.state;
-          evaluate(ctx, row, state);
+          await evaluate(ctx, row, state);
           if ((state.snap[foe]?.at ?? 0) > foeSnapAtEntry || row.phase !== phaseAtEntry)
             break;
         }
@@ -1320,8 +1655,8 @@ var Actions = {
     description: "Pede revanche; quando os dois aceitam, uma nova luta começa com os mesmos personagens.",
     request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
     response: roomViewSchema,
-    handler(ctx, args) {
-      const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+    async handler(ctx, args) {
+      const { row, state, you } = await loadRoom(ctx, args.code.toUpperCase(), args.playerId);
       if (row.phase !== "finished")
         return view(row, state, you, Date.now());
       state.rematch[you] = true;
@@ -1333,10 +1668,10 @@ var Actions = {
         fresh.arena = resolveArena(state.stage);
         fresh.matchUid = makeMatchUid();
         fresh.roundStartAt = Date.now() + 4600;
-        saveRoom(ctx, row, fresh, { phase: "fight" });
+        await saveRoom(ctx, row, fresh, { phase: "fight" });
         return view(row, fresh, you, Date.now());
       }
-      saveRoom(ctx, row, state);
+      await saveRoom(ctx, row, state);
       return view(row, state, you, Date.now());
     }
   }),
@@ -1344,18 +1679,18 @@ var Actions = {
     description: "Sai da sala; se a luta estava em andamento, o oponente vence.",
     request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
     response: z.object({ ok: z.literal(true) }),
-    handler(ctx, args) {
+    async handler(ctx, args) {
       try {
-        const { row, state, you } = loadRoom(ctx, args.code.toUpperCase(), args.playerId);
+        const { row, state, you } = await loadRoom(ctx, args.code.toUpperCase(), args.playerId);
         if (row.phase === "waiting") {
-          ctx.db().delete(schema.rooms).where(eq(schema.rooms.code, row.code));
+          await ctx.db().delete(schema.rooms).where(eq(schema.rooms.code, row.code));
         } else if (row.phase !== "finished") {
           state.winner = 1 - you;
           state.endReason = "leave";
           if (row.phase === "fight" || row.phase === "round_end") {
-            recordOnlineResult(ctx, row, state);
+            await recordOnlineResult(ctx, row, state);
           }
-          saveRoom(ctx, row, state, { phase: "finished" });
+          await saveRoom(ctx, row, state, { phase: "finished" });
         }
         ctx.invalidateQueries();
       } catch {}
@@ -1366,17 +1701,17 @@ var Actions = {
     description: "Cria um campeonato online mata-mata (até 12) e devolve o código do lobby.",
     request: z.object(playerArgs),
     response: z.object({ code: z.string() }),
-    handler(ctx, args) {
+    async handler(ctx, args) {
       const db = ctx.db();
       const now = Date.now();
-      db.delete(schema.tournaments).where(lt(schema.tournaments.updatedAt, now - 6 * 60 * 60 * 1000));
+      await db.delete(schema.tournaments).where(lt(schema.tournaments.updatedAt, now - 6 * 60 * 60 * 1000));
       for (let attempt = 0;attempt < 8; attempt++) {
         const code = makeCode();
-        const existing = db.select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
+        const existing = await db.select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
         if (existing.length)
           continue;
         const state = freshTState(args.playerId, args.name);
-        db.insert(schema.tournaments).values({
+        await db.insert(schema.tournaments).values({
           code,
           phase: "lobby",
           state: JSON.stringify(state),
@@ -1393,9 +1728,9 @@ var Actions = {
     description: "Entra no lobby de um campeonato online pelo código (até 12 participantes).",
     request: z.object({ ...playerArgs, code: z.string().trim().min(4).max(8) }),
     response: tournamentViewSchema,
-    handler(ctx, args) {
+    async handler(ctx, args) {
       const code = args.code.toUpperCase();
-      const rows = ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
+      const rows = await ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
       const row = rows[0];
       if (!row)
         throw new Error("Campeonato não encontrado. Confira o código.");
@@ -1405,9 +1740,9 @@ var Actions = {
         state.players[existing].name = args.name;
         state.players[existing].seenAt = Date.now();
         state.players[existing].left = false;
-        const { roomPhases, roomConnected, changed } = evaluateTournament(ctx, row, state);
+        const { roomPhases, roomConnected, changed } = await evaluateTournament(ctx, row, state);
         if (!changed)
-          saveTournament(ctx, row, state, { invalidate: false });
+          await saveTournament(ctx, row, state, { invalidate: false });
         return tView(row, state, existing, roomPhases, roomConnected);
       }
       if (row.phase !== "lobby")
@@ -1422,7 +1757,7 @@ var Actions = {
         eliminated: false,
         left: false
       });
-      saveTournament(ctx, row, state);
+      await saveTournament(ctx, row, state);
       return tView(row, state, state.players.length - 1, new Map, new Set);
     }
   }),
@@ -1430,8 +1765,8 @@ var Actions = {
     description: "Lê o campeonato (participantes, chave, resultados) e avança a chave pelos resultados das partidas.",
     request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
     response: tournamentViewSchema,
-    handler(ctx, args) {
-      const { row, state, you, roomPhases, roomConnected } = loadTournament(ctx, args.code.toUpperCase(), args.playerId);
+    async handler(ctx, args) {
+      const { row, state, you, roomPhases, roomConnected } = await loadTournament(ctx, args.code.toUpperCase(), args.playerId);
       return tView(row, state, you, roomPhases, roomConnected);
     }
   }),
@@ -1439,8 +1774,8 @@ var Actions = {
     description: "Começa o campeonato (só quem criou, com pelo menos 2 participantes): sorteia a chave mata-mata com byes.",
     request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
     response: tournamentViewSchema,
-    handler(ctx, args) {
-      const { row, state, you } = loadTournament(ctx, args.code.toUpperCase(), args.playerId);
+    async handler(ctx, args) {
+      const { row, state, you } = await loadTournament(ctx, args.code.toUpperCase(), args.playerId);
       if (state.hostId !== args.playerId)
         throw new Error("Só quem criou o campeonato pode começar.");
       if (row.phase !== "lobby")
@@ -1449,8 +1784,8 @@ var Actions = {
         throw new Error("Precisa de pelo menos 2 participantes.");
       buildBracket(state);
       row.phase = "running";
-      saveTournament(ctx, row, state);
-      const { roomPhases, roomConnected } = evaluateTournament(ctx, row, state);
+      await saveTournament(ctx, row, state);
+      const { roomPhases, roomConnected } = await evaluateTournament(ctx, row, state);
       return tView(row, state, you, roomPhases, roomConnected);
     }
   }),
@@ -1458,10 +1793,10 @@ var Actions = {
     description: "Sai do campeonato: no lobby libera a vaga; durante a chave, perde a partida atual/próxima por W.O.",
     request: z.object({ code: z.string().min(4).max(8), playerId: z.string().min(8).max(64) }),
     response: z.object({ ok: z.literal(true) }),
-    handler(ctx, args) {
+    async handler(ctx, args) {
       try {
         const code = args.code.toUpperCase();
-        const rows = ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
+        const rows = await ctx.db().select().from(schema.tournaments).where(eq(schema.tournaments.code, code)).limit(1);
         const row = rows[0];
         if (!row)
           return { ok: true };
@@ -1472,18 +1807,18 @@ var Actions = {
         if (row.phase === "lobby") {
           state.players.splice(you, 1);
           if (state.players.length === 0) {
-            ctx.db().delete(schema.tournaments).where(eq(schema.tournaments.code, code));
+            await ctx.db().delete(schema.tournaments).where(eq(schema.tournaments.code, code));
             ctx.invalidateQueries();
             return { ok: true };
           }
           if (state.hostId === args.playerId)
             state.hostId = state.players[0].id;
-          saveTournament(ctx, row, state);
+          await saveTournament(ctx, row, state);
         } else if (row.phase === "running") {
           state.players[you].left = true;
           state.players[you].eliminated = true;
-          saveTournament(ctx, row, state);
-          evaluateTournament(ctx, row, state);
+          await saveTournament(ctx, row, state);
+          await evaluateTournament(ctx, row, state);
         }
       } catch {}
       return { ok: true };
@@ -1501,9 +1836,9 @@ var Actions = {
         winPct: z.number()
       }))
     }),
-    handler(ctx) {
+    async handler(ctx) {
       const db = ctx.db();
-      const rows = db.all(sql`
+      const rows = await db.all(sql`
         SELECT char, COUNT(*) AS matches, SUM(won) AS wins FROM (
           SELECT p1_char AS char, CASE WHEN winner_side = 0 THEN 1 ELSE 0 END AS won
             FROM online_results
@@ -1512,7 +1847,7 @@ var Actions = {
             FROM online_results
         ) GROUP BY char
       `);
-      const total = db.all(sql`SELECT COUNT(*) AS n FROM online_results`);
+      const total = await db.all(sql`SELECT COUNT(*) AS n FROM online_results`);
       const byChar = new Map(rows.map((r) => [r.char, r]));
       const chars = CHARS.map((char) => {
         const r = byChar.get(char);
@@ -1528,6 +1863,63 @@ var Actions = {
       return { totalMatches: Number(total[0]?.n ?? 0), chars };
     }
   }),
+  submitStoryRecord: defineAction({
+    description: "Registra no ranking público da História quem derrotou a Imperatriz do Caos, com nome do jogador, personagem e tempo total de luta da jornada.",
+    request: z.object({
+      name: z.string().trim().min(1).max(18),
+      char: z.enum(CHARS),
+      totalMs: z.number().int().min(30000).max(3600000)
+    }),
+    response: z.object({
+      position: z.number().int(),
+      total: z.number().int()
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      await db.insert(schema.storyRecords).values({
+        name: args.name,
+        char: args.char,
+        totalMs: args.totalMs,
+        createdAt: Date.now()
+      });
+      const faster = await db.all(sql`
+        SELECT COUNT(*) AS n FROM story_records WHERE total_ms < ${args.totalMs}
+      `);
+      const total = await db.all(sql`SELECT COUNT(*) AS n FROM story_records`);
+      ctx.invalidateQueries();
+      return {
+        position: Number(faster[0]?.n ?? 0) + 1,
+        total: Number(total[0]?.n ?? 0)
+      };
+    }
+  }),
+  getStoryRanking: defineAction({
+    description: "Ranking público da História: quem chegou à Imperatriz e derrotou a forma Caos mais rápido (tempo total só de luta).",
+    request: z.object({}),
+    response: z.object({
+      total: z.number().int(),
+      records: z.array(z.object({
+        name: z.string(),
+        char: z.string(),
+        totalMs: z.number().int(),
+        createdAt: z.number().int()
+      }))
+    }),
+    async handler(ctx) {
+      const db = ctx.db();
+      const rows = await db.select().from(schema.storyRecords).orderBy(asc(schema.storyRecords.totalMs), asc(schema.storyRecords.createdAt)).limit(20);
+      const total = await db.all(sql`SELECT COUNT(*) AS n FROM story_records`);
+      return {
+        total: Number(total[0]?.n ?? 0),
+        records: rows.map((r) => ({
+          name: r.name,
+          char: r.char,
+          totalMs: r.totalMs,
+          createdAt: r.createdAt
+        }))
+      };
+    }
+  }),
   getSpectatorRoom: defineAction({
     description: "Leitura de espectador de uma partida: estado da sala sem ser um dos lutadores (para assistir ao vivo).",
     request: z.object({
@@ -1537,21 +1929,21 @@ var Actions = {
     response: roomViewSchema,
     async handler(ctx, args) {
       const code = args.code.toUpperCase();
-      const loaded = reloadRoom(ctx, code);
+      const loaded = await reloadRoom(ctx, code);
       if (!loaded)
         throw new Error("Partida não encontrada.");
       let { row, state } = loaded;
-      evaluate(ctx, row, state);
+      await evaluate(ctx, row, state);
       if (args.sinceVersion != null && state.version === args.sinceVersion && (row.phase === "fight" || row.phase === "round_end" || row.phase === "select")) {
         const deadline = Date.now() + 420;
         while (Date.now() < deadline) {
           await sleep(30);
-          const fresh = reloadRoom(ctx, code);
+          const fresh = await reloadRoom(ctx, code);
           if (!fresh)
             break;
           row = fresh.row;
           state = fresh.state;
-          evaluate(ctx, row, state);
+          await evaluate(ctx, row, state);
           if (state.version !== args.sinceVersion)
             break;
         }
@@ -1561,7 +1953,7 @@ var Actions = {
   })
 };
 
-// main.ts
+// online-v900-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = { db: () => db, invalidateQueries: () => {} };
