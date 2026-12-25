@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// online-v980-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v1010-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// online-v980-build/stubs.ts
+// workspace/queen-of-fadas-hosting/online-v1010-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -205,10 +205,10 @@ function makeDb() {
   };
 }
 
-// online-v980-build/actions.ts
-var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "caos"];
-var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "random"];
-var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval"];
+// workspace/queen-of-fadas-hosting/online-v1010-build/actions.ts
+var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "fasha", "caos"];
+var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "floresta", "random"];
+var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval", "floresta"];
 var STAGE_PICK_IDS = [...STAGE_IDS, "trono-caos"];
 var resolveArena = (choice) => choice === "random" ? STAGE_IDS[Math.floor(Math.random() * STAGE_IDS.length)] : choice;
 var ATTACKS = {
@@ -272,7 +272,8 @@ var ATTACKS = {
   icecream: { dmg: 9, cooldown: 2200, range: 1e5, cost: 0 },
   froppyStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
   slime: { dmg: 3, cooldown: 1600, range: 1e5, cost: 0 },
-  froppyTornado: { dmg: 7, cooldown: 3400, range: 1e5, cost: 0 },
+  slimePoison: { dmg: 1, cooldown: 600, range: 1e5, cost: 0 },
+  froppyTornado: { dmg: 12, cooldown: 3400, range: 1e5, cost: 0 },
   chaosStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
   chaosSphere: { dmg: 14, cooldown: 1400, range: 1e5, cost: 0 },
   chaosSphereBlock: { dmg: 2, cooldown: 1400, range: 1e5, cost: 0, chip: true },
@@ -288,16 +289,26 @@ var ATTACKS = {
   chaosSpecialBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
   chaosMaxHit: { dmg: 1, cooldown: 60, range: 1e5, cost: 0 },
   chaosMaxBoom: { dmg: 13, cooldown: 3000, range: 1e5, cost: 0 },
-  chaosMaxBlock: { dmg: 4, cooldown: 3000, range: 1e5, cost: 0, chip: true }
+  chaosMaxBlock: { dmg: 4, cooldown: 3000, range: 1e5, cost: 0, chip: true },
+  fashaStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
+  verri: { dmg: 12, cooldown: 1400, range: 1e5, cost: 0 },
+  verriBlock: { dmg: 2, cooldown: 1400, range: 1e5, cost: 0, chip: true },
+  darkorb: { dmg: 13, cooldown: 2000, range: 1e5, cost: 0 },
+  darkorbBlock: { dmg: 2, cooldown: 2000, range: 1e5, cost: 0, chip: true },
+  verriBoom: { dmg: 22, cooldown: 3000, range: 1e5, cost: 0 },
+  verriBoomBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
+  fashaBeam: { dmg: 14, cooldown: 800, range: 1e5, cost: 0 },
+  fashaBeamBlock: { dmg: 2, cooldown: 800, range: 1e5, cost: 0, chip: true },
+  fashaBirdMeter: { dmg: 0, cooldown: 400, range: 1e5, cost: 0 }
 };
 var CHAIN = new Set(["lp", "lp2", "lp3", "hk", "hk2", "hk3"]);
 var COMBO_SCALING = [1, 0.9, 0.8, 0.65, 0.55, 0.45];
-var RANGED = new Set(["special", "freeze", "kissStart", "kiss", "kissBlock", "rainStart", "rain", "rainBlock", "gardenStart", "thorn", "thornBlock", "flake", "seed", "maxStart", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "gust", "whirlwind", "whirlwindBlock", "channelStart", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "crystalPath", "pillar", "pillarBlock", "laserStart", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "froppyStart", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"]);
+var RANGED = new Set(["special", "freeze", "kissStart", "kiss", "kissBlock", "rainStart", "rain", "rainBlock", "gardenStart", "thorn", "thornBlock", "flake", "seed", "maxStart", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "gust", "whirlwind", "whirlwindBlock", "channelStart", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "crystalPath", "pillar", "pillarBlock", "laserStart", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "froppyStart", "slime", "slimePoison", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock", "fashaStart", "verri", "verriBlock", "darkorb", "darkorbBlock", "verriBoom", "verriBoomBlock", "fashaBeam", "fashaBeamBlock", "fashaBirdMeter"]);
 var HEAVY = new Set(["hp", "hk", "hk3", "sweep", "special", "freeze", "gust", "beam3", "beam4", "beam5", "crystalPath", "pillar", "laserHit", "dragonHit", "icecream"]);
 var PHYSICAL = new Set(["lp", "lp2", "lp3", "hp", "lk", "hk", "hk2", "hk3", "sweep"]);
-var DODGEABLE = new Set(["special", "freeze", "kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "flake", "seed", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "gust", "whirlwind", "whirlwindBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "crystalPath", "pillar", "pillarBlock", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"]);
-var ULT_START = new Set(["kissStart", "rainStart", "gardenStart", "maxStart", "channelStart", "laserStart", "froppyStart", "chaosStart"]);
-var ULT_DMG = new Set(["kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "whirlwind", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"]);
+var DODGEABLE = new Set(["special", "freeze", "kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "flake", "seed", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "gust", "whirlwind", "whirlwindBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "crystalPath", "pillar", "pillarBlock", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock", "verri", "verriBlock", "darkorb", "darkorbBlock", "verriBoom", "verriBoomBlock", "fashaBeam", "fashaBeamBlock"]);
+var ULT_START = new Set(["kissStart", "rainStart", "gardenStart", "maxStart", "channelStart", "laserStart", "froppyStart", "chaosStart", "fashaStart"]);
+var ULT_DMG = new Set(["kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "whirlwind", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock", "verriBoom", "verriBoomBlock", "fashaBeam", "fashaBeamBlock"]);
 var ROUND_MS = 60000;
 var DISCONNECT_MS = 12000;
 function freshState() {
@@ -350,7 +361,9 @@ var snapSchema = z.object({
   block: z.boolean(),
   at: z.number(),
   seq: z.number().int().optional(),
-  combo: z.number().int().min(0).max(999).optional()
+  combo: z.number().int().min(0).max(999).optional(),
+  aimX: z.number().optional(),
+  aimSeq: z.number().int().optional()
 });
 var rtcSchema = z.object({
   v: z.number().int(),
@@ -1490,7 +1503,7 @@ var Actions = {
       snap: snapSchema,
       waitMs: z.number().int().min(0).max(450).optional(),
       rtcKnown: z.number().int().optional(),
-      hits: z.array(z.enum(["lp", "lp2", "lp3", "hp", "lk", "hk", "hk2", "hk3", "sweep", "special", "freeze", "kissStart", "kiss", "kissBlock", "rainStart", "rain", "rainBlock", "gardenStart", "thorn", "thornBlock", "flake", "seed", "maxStart", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "teleportStart", "mirrorLaunch", "gust", "whirlwind", "whirlwindBlock", "channelStart", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "crystalPath", "pillar", "pillarBlock", "laserStart", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "froppyStart", "slime", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock"])).max(8)
+      hits: z.array(z.enum(["lp", "lp2", "lp3", "hp", "lk", "hk", "hk2", "hk3", "sweep", "special", "freeze", "kissStart", "kiss", "kissBlock", "rainStart", "rain", "rainBlock", "gardenStart", "thorn", "thornBlock", "flake", "seed", "maxStart", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "teleportStart", "mirrorLaunch", "gust", "whirlwind", "whirlwindBlock", "channelStart", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "crystalPath", "pillar", "pillarBlock", "laserStart", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "bubble1", "bubble2", "bubble3", "bigbubble", "icecream", "froppyStart", "slime", "slimePoison", "froppyTornado", "chaosStart", "chaosSphere", "chaosSphereBlock", "chaosBoom", "chaosBoomBlock", "chaosServant", "chaosServantBlock", "chaosClone", "chaosCloneBlock", "chaosParalyze", "chaosDrag", "chaosSpecialSphere", "chaosSpecialBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock", "fashaStart", "verri", "verriBlock", "darkorb", "darkorbBlock", "verriBoom", "verriBoomBlock", "fashaBeam", "fashaBeamBlock", "fashaBirdMeter"])).max(8)
     }),
     response: syncViewSchema,
     async handler(ctx, args) {
@@ -1569,20 +1582,30 @@ var Actions = {
             state.juggleUsed[foe] = true;
             continue;
           }
+          if (hit.type === "fashaBirdMeter") {
+            const myChar = you === 0 ? row.p1Char : row.p2Char;
+            if (myChar !== "fasha" || args.snap.action !== "birdform")
+              continue;
+            if (!state.lastHitAt[you])
+              state.lastHitAt[you] = {};
+            state.lastHitAt[you][hit.type] = now;
+            state.meter[you] = Math.min(500, (state.meter[you] ?? 0) + 5);
+            continue;
+          }
           if (DODGEABLE.has(hit.type) && (state.dodgeUntil?.[foe] ?? 0) > now)
             continue;
           const foeProtected = (state.protectedUntil[foe] ?? 0) > now;
           let followUpMagic = false;
           if (foeProtected) {
             const launchWindow = state.protectedKind[foe] === "launch" && !state.juggleUsed[foe];
-            if ((hit.type === "special" || hit.type === "freeze" || hit.type === "gust" || hit.type === "crystalPath") && launchWindow) {
+            if ((hit.type === "special" || hit.type === "freeze" || hit.type === "gust" || hit.type === "crystalPath" || hit.type === "verri" || hit.type === "darkorb") && launchWindow) {
               followUpMagic = true;
             } else if (ULT_START.has(hit.type) && launchWindow) {
               state.juggleUsed[foe] = true;
               state.followUpUntil[you] = now + 5200;
               state.protectedUntil[foe] = now + 5200;
               state.protectedKind[foe] = "down";
-            } else if (ULT_DMG.has(hit.type) && ((state.followUpUntil[you] ?? 0) > now || hit.type === "whirlwind" || hit.type === "slime" || hit.type === "froppyTornado")) {} else {
+            } else if (ULT_DMG.has(hit.type) && ((state.followUpUntil[you] ?? 0) > now || hit.type === "whirlwind" || hit.type === "slime" || hit.type === "slimePoison" || hit.type === "froppyTornado")) {} else {
               continue;
             }
           }
@@ -1603,7 +1626,7 @@ var Actions = {
           const blocking = !foeFrozen && !foeTrapped && foeSnap?.block === true && (foeSnap?.y ?? 0) < 10;
           const lowBeatsStand = (hit.type === "lk" || hit.type === "sweep") && foeSnap?.crouch === false;
           const overheadBeatsCrouch = hit.type === "hk3" && foeSnap?.crouch === true;
-          const blocked = !followUpMagic && !atk.chip && blocking && !lowBeatsStand && !overheadBeatsCrouch;
+          const blocked = !followUpMagic && !atk.chip && blocking && !lowBeatsStand && !overheadBeatsCrouch && hit.type !== "slimePoison";
           let baseDmg = atk.dmg;
           if (CHAIN.has(hit.type)) {
             if (blocked) {
@@ -1648,7 +1671,7 @@ var Actions = {
             state.juggleUsed[foe] = true;
             state.protectedKind[foe] = "down";
             state.protectedUntil[foe] = Math.max(state.protectedUntil[foe] ?? 0, now + 1350);
-          } else if ((hit.type === "special" || hit.type === "gust" || hit.type === "crystalPath") && !blocked) {
+          } else if ((hit.type === "special" || hit.type === "gust" || hit.type === "crystalPath" || hit.type === "verri" || hit.type === "darkorb") && !blocked) {
             state.physCount[you] = 0;
             state.protectedUntil[foe] = now + 1650;
             state.protectedKind[foe] = "down";
@@ -1656,7 +1679,7 @@ var Actions = {
           } else if (hit.type === "freeze" && !blocked && !followUpMagic) {
             state.physCount[you] = 0;
           }
-          if (!blocked && (["kiss", "sphereBoom", "rushBoom", "vineSpit", "laserHit", "stormReflect"].includes(hit.type) || hit.type.startsWith("beam"))) {
+          if (!blocked && (["kiss", "sphereBoom", "rushBoom", "vineSpit", "laserHit", "stormReflect", "verriBoom", "fashaBeam"].includes(hit.type) || hit.type.startsWith("beam"))) {
             state.protectedUntil[foe] = Math.max(state.protectedUntil[foe] ?? 0, now + 1550);
             state.protectedKind[foe] = "down";
             state.juggleUsed[foe] = true;
@@ -1709,7 +1732,7 @@ var Actions = {
           }
           state.hp[foe] = Math.max(0, (state.hp[foe] ?? 0) - dmg);
           if (atk.dmg > 0) {
-            const gainMul = ["kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "slime", "froppyTornado"].includes(hit.type) ? 0.3 : ["special", "freeze", "flake", "seed", "gust", "whirlwind", "whirlwindBlock", "crystalPath", "pillar", "pillarBlock", "bubble1", "bubble2", "bubble3", "icecream"].includes(hit.type) ? 0.7 : 1;
+            const gainMul = ["kiss", "kissBlock", "rain", "rainBlock", "thorn", "thornBlock", "sphere", "sphereBoom", "rushHit", "rushBoom", "rushBlock", "vineBite", "vineSpit", "vineBlock", "beam1", "beam2", "beam3", "beam4", "beam5", "stormHit", "stormBlock", "stormReflect", "laserHit", "laserBlock", "dragonHit", "dragonBlock", "slime", "froppyTornado", "verriBoom", "verriBoomBlock", "fashaBeam", "fashaBeamBlock"].includes(hit.type) ? 0.3 : ["special", "freeze", "flake", "seed", "gust", "whirlwind", "whirlwindBlock", "crystalPath", "pillar", "pillarBlock", "bubble1", "bubble2", "bubble3", "icecream"].includes(hit.type) ? 0.7 : 1;
             const atkGain = baseDmg * (blocked || atk.chip ? 0.8 : 1.5) * gainMul;
             const foeGain = baseDmg * (blocked || atk.chip ? 1.2 : 0.95) * gainMul;
             state.meter[you] = Math.min(500, (state.meter[you] ?? 0) + atkGain);
@@ -2247,7 +2270,7 @@ var Actions = {
   })
 };
 
-// online-v980-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v1010-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = {
@@ -2255,7 +2278,7 @@ var ctx = {
   invalidateQueries: () => {},
   rankingAdminToken: process.env.RANKING_ADMIN_TOKEN || undefined
 };
-var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [], charPicks: [{ char: "maik", picks: 1 }, { char: "mathrussa", picks: 6 }], stagePicks: [{ stage: "trono", picks: 2 }, { stage: "rua", picks: 1 }, { stage: "bar", picks: 1 }, { stage: "halloween", picks: 1 }, { stage: "suzano", picks: 1 }, { stage: "vila", picks: 1 }], exportedAt: 1798225079039, checksum: "f15a891e" };
+var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [], charPicks: [{ char: "maik", picks: 8 }, { char: "mathrussa", picks: 11 }], stagePicks: [{ stage: "academia", picks: 4 }, { stage: "bar", picks: 3 }, { stage: "halloween", picks: 3 }, { stage: "trono", picks: 3 }, { stage: "suzano", picks: 2 }, { stage: "rua", picks: 1 }, { stage: "praia", picks: 1 }, { stage: "vila", picks: 1 }, { stage: "carnaval", picks: 1 }], exportedAt: 1798230840313, checksum: "d7e1ed1f" };
 var DATABASE_URL = process.env.DATABASE_URL || process.env.NEON_DATABASE_URL || "";
 var rankingStatus = {
   persistence: DATABASE_URL ? "neon" : "memory",
