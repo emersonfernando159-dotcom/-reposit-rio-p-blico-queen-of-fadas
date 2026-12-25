@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// workspace/queen-of-fadas-hosting/online-v950-build/main.ts
+// online-v960-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// workspace/queen-of-fadas-hosting/online-v950-build/stubs.ts
+// online-v960-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -205,7 +205,7 @@ function makeDb() {
   };
 }
 
-// workspace/queen-of-fadas-hosting/online-v950-build/actions.ts
+// online-v960-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "caos"];
 var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval"];
@@ -1105,6 +1105,48 @@ async function queueView(ctx, me, now, notice) {
     expiresInMs: null,
     notice
   };
+}
+var rankingSnapshotSchema = z.object({
+  version: z.literal(1),
+  exportedAt: z.number().int().min(0),
+  checksum: z.string().min(1).max(32),
+  onlineResults: z.array(z.object({
+    matchKey: z.string().min(1).max(80),
+    p1Char: z.enum(CHARS),
+    p2Char: z.enum(CHARS),
+    winnerChar: z.enum(CHARS),
+    winnerSide: z.union([z.literal(0), z.literal(1)]),
+    arena: z.enum(STAGE_PICK_IDS).nullable(),
+    createdAt: z.number().int().min(0)
+  })).max(3000),
+  storyRecords: z.array(z.object({
+    name: z.string().trim().min(1).max(18),
+    char: z.enum(CHARS),
+    totalMs: z.number().int().min(5000).max(7200000),
+    createdAt: z.number().int().min(0)
+  })).max(500),
+  charPicks: z.array(z.object({
+    char: z.enum(CHARS),
+    picks: z.number().int().min(0).max(1e5)
+  })).max(16),
+  stagePicks: z.array(z.object({
+    stage: z.enum(STAGE_PICK_IDS),
+    picks: z.number().int().min(0).max(1e5)
+  })).max(16)
+});
+function rankingChecksum(s) {
+  const text = JSON.stringify([s.version, s.onlineResults, s.storyRecords, s.charPicks, s.stagePicks]);
+  let h = 2166136261;
+  for (let i = 0;i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+function requireRankingOwner(ctx) {
+  if (ctx.viewer && !ctx.viewer.isOwner) {
+    throw new Error("Só o dono do jogo pode gerar ou restaurar a cópia do ranking.");
+  }
 }
 var Actions = {
   createRoom: defineAction({
@@ -2020,6 +2062,137 @@ var Actions = {
       };
     }
   }),
+  exportRanking: defineAction({
+    description: "Exporta uma cópia completa do ranking (partidas online, tempos da História, escolhas de personagem e de cenário) para guardar antes de atualizar o jogo e restaurar depois com importRanking, sem perder os registros.",
+    request: z.object({}),
+    response: z.object({ snapshot: rankingSnapshotSchema }),
+    async handler(ctx) {
+      requireRankingOwner(ctx);
+      const db = ctx.db();
+      const [matches, story, charPicks, stagePicks] = await Promise.all([
+        db.select().from(schema.onlineResults),
+        db.select().from(schema.storyRecords),
+        db.select().from(schema.charPicks),
+        db.select().from(schema.stagePicks)
+      ]);
+      const base = {
+        version: 1,
+        onlineResults: matches.map((r) => ({
+          matchKey: r.matchKey,
+          p1Char: r.p1Char,
+          p2Char: r.p2Char,
+          winnerChar: r.winnerChar,
+          winnerSide: r.winnerSide === 1 ? 1 : 0,
+          arena: r.arena ?? null,
+          createdAt: Number(r.createdAt)
+        })),
+        storyRecords: story.map((r) => ({
+          name: r.name,
+          char: r.char,
+          totalMs: Number(r.totalMs),
+          createdAt: Number(r.createdAt)
+        })),
+        charPicks: charPicks.map((r) => ({
+          char: r.char,
+          picks: Number(r.picks)
+        })),
+        stagePicks: stagePicks.map((r) => ({
+          stage: r.stage,
+          picks: Number(r.picks)
+        }))
+      };
+      return {
+        snapshot: { ...base, exportedAt: Date.now(), checksum: rankingChecksum(base) }
+      };
+    }
+  }),
+  importRanking: defineAction({
+    description: "Restaura uma cópia do ranking exportada com exportRanking, mesclando com os registros atuais: nada é apagado nem duplicado, então pode restaurar depois de atualizar o jogo (e até repetir a restauração) sem perder o ranking.",
+    request: z.object({ snapshot: rankingSnapshotSchema }),
+    response: z.object({
+      ok: z.literal(true),
+      addedMatches: z.number().int(),
+      addedStoryRecords: z.number().int(),
+      totalMatches: z.number().int(),
+      totalStoryRecords: z.number().int()
+    }),
+    async handler(ctx, args) {
+      requireRankingOwner(ctx);
+      const snap = args.snapshot;
+      if (rankingChecksum(snap) !== snap.checksum) {
+        throw new Error("Essa cópia do ranking está incompleta ou foi alterada. Copie o código inteiro de novo e tente outra vez.");
+      }
+      const futureLimit = Date.now() + 24 * 60 * 60 * 1000;
+      if (snap.exportedAt > futureLimit || snap.onlineResults.some((m) => m.createdAt > futureLimit) || snap.storyRecords.some((r) => r.createdAt > futureLimit)) {
+        throw new Error("Essa cópia do ranking tem registros com data no futuro e não foi aceita.");
+      }
+      const db = ctx.db();
+      const now = Date.now();
+      const existingMatches = await db.select().from(schema.onlineResults);
+      const knownKeys = new Set(existingMatches.map((r) => r.matchKey));
+      let addedMatches = 0;
+      for (const m of snap.onlineResults) {
+        if (knownKeys.has(m.matchKey))
+          continue;
+        if (m.winnerChar !== (m.winnerSide === 0 ? m.p1Char : m.p2Char))
+          continue;
+        knownKeys.add(m.matchKey);
+        await db.insert(schema.onlineResults).values({
+          matchKey: m.matchKey,
+          p1Char: m.p1Char,
+          p2Char: m.p2Char,
+          winnerChar: m.winnerChar,
+          winnerSide: m.winnerSide,
+          arena: m.arena,
+          createdAt: m.createdAt
+        });
+        addedMatches++;
+      }
+      const existingStory = await db.select().from(schema.storyRecords);
+      const storyKey = (name, char, totalMs, createdAt) => `${name}|${char}|${totalMs}|${createdAt}`;
+      const knownStory = new Set(existingStory.map((r) => storyKey(r.name, r.char, Number(r.totalMs), Number(r.createdAt))));
+      let addedStoryRecords = 0;
+      for (const rec of snap.storyRecords) {
+        const key = storyKey(rec.name, rec.char, rec.totalMs, rec.createdAt);
+        if (knownStory.has(key))
+          continue;
+        knownStory.add(key);
+        await db.insert(schema.storyRecords).values({
+          name: rec.name,
+          char: rec.char,
+          totalMs: rec.totalMs,
+          createdAt: rec.createdAt
+        });
+        addedStoryRecords++;
+      }
+      const currentCharPicks = new Map((await db.select().from(schema.charPicks)).map((r) => [r.char, Number(r.picks)]));
+      for (const p of snap.charPicks) {
+        const current = currentCharPicks.get(p.char);
+        if (current == null) {
+          await db.insert(schema.charPicks).values({ char: p.char, picks: p.picks, updatedAt: now });
+        } else if (p.picks > current) {
+          await db.update(schema.charPicks).set({ picks: p.picks, updatedAt: now }).where(eq(schema.charPicks.char, p.char));
+        }
+      }
+      const currentStagePicks = new Map((await db.select().from(schema.stagePicks)).map((r) => [r.stage, Number(r.picks)]));
+      for (const p of snap.stagePicks) {
+        const current = currentStagePicks.get(p.stage);
+        if (current == null) {
+          await db.insert(schema.stagePicks).values({ stage: p.stage, picks: p.picks, updatedAt: now });
+        } else if (p.picks > current) {
+          await db.update(schema.stagePicks).set({ picks: p.picks, updatedAt: now }).where(eq(schema.stagePicks.stage, p.stage));
+        }
+      }
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        addedMatches,
+        addedStoryRecords,
+        totalMatches: existingMatches.length + addedMatches,
+        totalStoryRecords: existingStory.length + addedStoryRecords
+      };
+    }
+  }),
   getSpectatorRoom: defineAction({
     description: "Leitura de espectador de uma partida: estado da sala sem ser um dos lutadores (para assistir ao vivo).",
     request: z.object({
@@ -2053,10 +2226,12 @@ var Actions = {
   })
 };
 
-// workspace/queen-of-fadas-hosting/online-v950-build/main.ts
+// online-v960-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = { db: () => db, invalidateQueries: () => {} };
+schema.charPicks.__rows.push({ char: "maik", picks: 1, updatedAt: Date.now() });
+schema.stagePicks.__rows.push({ stage: "suzano", picks: 1, updatedAt: Date.now() });
 function loadHtml() {
   const files = fs.readdirSync(process.cwd());
   const groups = new Map;
