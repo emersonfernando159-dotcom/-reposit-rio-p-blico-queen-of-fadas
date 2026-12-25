@@ -2488,7 +2488,7 @@ function loadHtml() {
       groups.set(key, { version: m[1], total: +m[2], parts: new Map });
     groups.get(key).parts.set(+m[3], f);
   }
-  const candidates = [...groups.values()].filter((g) => g.parts.size === g.total && [...Array(g.total).keys()].every((i) => g.parts.has(i))).sort((a, b) => b.version.localeCompare(a.version));
+  const candidates = [...groups.values()].filter((g) => g.parts.size === g.total && [...Array(g.total).keys()].every((i) => g.parts.has(i))).sort((a, b) => (parseInt(b.version.replace(/\D/g, ""), 10) || 0) - (parseInt(a.version.replace(/\D/g, ""), 10) || 0) || b.version.localeCompare(a.version));
   const legacy = files.filter((f) => /^jogo-parte\d+\.txt$/.test(f)).sort();
   if (legacy.length)
     candidates.push({ version: "legacy", total: legacy.length, parts: new Map(legacy.map((f, i) => [i, f])) });
