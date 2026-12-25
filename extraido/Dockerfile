@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// online-v920-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v950-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// online-v920-build/stubs.ts
+// workspace/queen-of-fadas-hosting/online-v950-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -37,10 +37,11 @@ function table(name, cols) {
 var schema = {
   rooms: table("rooms", ["code", "phase", "p1Id", "p1Name", "p1Char", "p2Id", "p2Name", "p2Char", "state", "p1Seen", "p2Seen", "createdAt", "updatedAt"]),
   tournaments: table("tournaments", ["code", "phase", "state", "createdAt", "updatedAt"]),
-  onlineResults: table("onlineResults", ["matchKey", "p1Char", "p2Char", "winnerChar", "winnerSide", "createdAt"]),
+  onlineResults: table("onlineResults", ["matchKey", "p1Char", "p2Char", "winnerChar", "winnerSide", "arena", "createdAt"]),
   matchQueue: table("matchQueue", ["playerId", "name", "roomCode", "createdAt", "seenAt", "proposalWith", "proposalAt", "accepted", "declined", "notice"]),
   storyRecords: table("storyRecords", ["id", "name", "char", "totalMs", "createdAt"]),
-  charPicks: table("charPicks", ["char", "picks", "updatedAt"])
+  charPicks: table("charPicks", ["char", "picks", "updatedAt"]),
+  stagePicks: table("stagePicks", ["stage", "picks", "updatedAt"])
 };
 function makeDb() {
   return {
@@ -105,9 +106,9 @@ function makeDb() {
               tbl.__rows.push({ ...v });
             }
           };
-          const pk0 = tbl.__name === "onlineResults" ? "matchKey" : tbl.__name === "matchQueue" ? "playerId" : tbl.__name === "charPicks" ? "char" : "code";
+          const pk0 = tbl.__name === "onlineResults" ? "matchKey" : tbl.__name === "matchQueue" ? "playerId" : tbl.__name === "charPicks" ? "char" : tbl.__name === "stagePicks" ? "stage" : "code";
           const existing0 = tbl.__rows.find((r) => r[pk0] === v[pk0]);
-          if (!existing0 || tbl.__name !== "onlineResults" && tbl.__name !== "charPicks")
+          if (!existing0 || tbl.__name !== "onlineResults" && tbl.__name !== "charPicks" && tbl.__name !== "stagePicks")
             doInsert();
           return {
             onConflictDoUpdate(opts) {
@@ -181,6 +182,13 @@ function makeDb() {
         return [{ n: m ? srows.filter((r) => r.totalMs < Number(m[1])).length : srows.length }];
       }
       const rows = schema.onlineResults.__rows;
+      if (/SELECT arena/.test(query)) {
+        const byArena = new Map;
+        for (const r of rows)
+          if (r.arena != null)
+            byArena.set(r.arena, (byArena.get(r.arena) ?? 0) + 1);
+        return [...byArena.entries()].map(([arena, n]) => ({ arena, n }));
+      }
       if (/COUNT\(\*\) AS n/.test(query))
         return [{ n: rows.length }];
       const by = new Map;
@@ -197,10 +205,11 @@ function makeDb() {
   };
 }
 
-// online-v920-build/actions.ts
+// workspace/queen-of-fadas-hosting/online-v950-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "caos"];
-var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval", "random"];
+var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval"];
+var STAGE_PICK_IDS = [...STAGE_IDS, "trono-caos"];
 var resolveArena = (choice) => choice === "random" ? STAGE_IDS[Math.floor(Math.random() * STAGE_IDS.length)] : choice;
 var ATTACKS = {
   lp: { dmg: 4, cooldown: 380, range: 190, cost: 0 },
@@ -323,6 +332,7 @@ function freshState() {
     rtc: { v: 0, offer: null, answer: null, offerSid: null, answerSid: null },
     dialogueDone: [false, false],
     dialoguePending: false,
+    outfits: [0, 0],
     stage: "random",
     arena: null,
     version: 1
@@ -407,6 +417,7 @@ var roomViewSchema = z.object({
   players: z.array(z.object({
     name: z.string(),
     char: z.string().nullable(),
+    outfit: z.number().int(),
     connected: z.boolean()
   }).nullable()),
   hp: z.array(z.number()),
@@ -438,15 +449,16 @@ function parseState(row) {
   }
 }
 function view(row, state, you, now) {
-  const player = (name, char, seen) => name == null ? null : { name, char, connected: seen != null && now - seen < DISCONNECT_MS };
+  const outfits = state.outfits ?? [0, 0];
+  const player = (name, char, outfit, seen) => name == null ? null : { name, char, outfit, connected: seen != null && now - seen < DISCONNECT_MS };
   return {
     code: row.code,
     phase: row.phase,
     you,
     serverNow: now,
     players: [
-      player(row.p1Name, row.p1Char, row.p1Seen),
-      player(row.p2Name, row.p2Char, row.p2Seen)
+      player(row.p1Name, row.p1Char, outfits[0] ?? 0, row.p1Seen),
+      player(row.p2Name, row.p2Char, outfits[1] ?? 0, row.p2Seen)
     ],
     hp: state.hp,
     meter: state.meter,
@@ -492,6 +504,7 @@ async function recordOnlineResult(ctx, row, state) {
     p2Char: row.p2Char,
     winnerChar: state.winner === 0 ? row.p1Char : row.p2Char,
     winnerSide: state.winner,
+    arena: state.arena,
     createdAt: Date.now()
   }).onConflictDoNothing();
   state.resultRecorded = true;
@@ -1358,11 +1371,12 @@ var Actions = {
     }
   }),
   selectChar: defineAction({
-    description: "Escolhe o personagem na sala; quando os dois escolhem, a luta começa.",
+    description: "Escolhe o personagem e a cor da roupa na sala; quando os dois escolhem, a luta começa.",
     request: z.object({
       code: z.string().min(4).max(8),
       playerId: z.string().min(8).max(64),
-      char: z.enum(CHARS)
+      char: z.enum(CHARS),
+      outfit: z.number().int().min(0).max(2).optional()
     }),
     response: roomViewSchema,
     async handler(ctx, args) {
@@ -1371,6 +1385,8 @@ var Actions = {
         return view(row, state, you, Date.now());
       const patch = you === 0 ? { p1Char: args.char } : { p2Char: args.char };
       Object.assign(row, patch);
+      state.outfits = state.outfits ?? [0, 0];
+      state.outfits[you] = args.outfit ?? 0;
       if (row.p1Char && row.p2Char) {
         const fresh = freshState();
         fresh.version = state.version;
@@ -1378,6 +1394,10 @@ var Actions = {
         fresh.stage = state.stage;
         fresh.arena = resolveArena(state.stage);
         fresh.matchUid = makeMatchUid();
+        fresh.outfits = [...state.outfits ?? [0, 0]];
+        if (row.p1Char === row.p2Char && fresh.outfits[0] === fresh.outfits[1]) {
+          fresh.outfits[1] = (fresh.outfits[1] + 1) % 3;
+        }
         fresh.dialoguePending = true;
         fresh.roundStartAt = Date.now() + 16000;
         await saveRoom(ctx, row, fresh, { ...patch, phase: "fight" });
@@ -1682,6 +1702,7 @@ var Actions = {
         fresh.stage = state.stage;
         fresh.arena = resolveArena(state.stage);
         fresh.matchUid = makeMatchUid();
+        fresh.outfits = [...state.outfits ?? [0, 0]];
         fresh.roundStartAt = Date.now() + 4600;
         await saveRoom(ctx, row, fresh, { phase: "fight" });
         return view(row, fresh, you, Date.now());
@@ -1855,8 +1876,24 @@ var Actions = {
       return { ok: true, picks: Number(rows[0]?.picks ?? 1) };
     }
   }),
+  reportStagePick: defineAction({
+    description: "Contabiliza o cenário de uma luta nos modos off-line (História, Arcade, Versus, Treino) no ranking de cenários mais escolhidos, somando todos os aparelhos.",
+    request: z.object({ stage: z.enum(STAGE_PICK_IDS) }),
+    response: z.object({ ok: z.literal(true), picks: z.number().int() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const now = Date.now();
+      await db.insert(schema.stagePicks).values({ stage: args.stage, picks: 1, updatedAt: now }).onConflictDoUpdate({
+        target: schema.stagePicks.stage,
+        set: { picks: sql`${schema.stagePicks.picks} + 1`, updatedAt: now }
+      });
+      const rows = await db.select().from(schema.stagePicks).where(eq(schema.stagePicks.stage, args.stage)).limit(1);
+      ctx.invalidateQueries();
+      return { ok: true, picks: Number(rows[0]?.picks ?? 1) };
+    }
+  }),
   getRanking: defineAction({
-    description: "Ranking por personagem: partidas online, vitórias e % de vitórias (só partidas online concluídas) e total de escolhas somando online e modos off-line de todos os aparelhos.",
+    description: "Ranking por personagem: partidas online, vitórias e % de vitórias (só partidas online concluídas) e total de escolhas somando online e modos off-line de todos os aparelhos; e ranking de cenários mais escolhidos somando lutas online e off-line.",
     request: z.object({}),
     response: z.object({
       totalMatches: z.number().int(),
@@ -1866,6 +1903,11 @@ var Actions = {
         matches: z.number().int(),
         wins: z.number().int(),
         winPct: z.number(),
+        picks: z.number().int()
+      })),
+      totalStagePicks: z.number().int(),
+      stages: z.array(z.object({
+        stage: z.string(),
         picks: z.number().int()
       }))
     }),
@@ -1896,10 +1938,22 @@ var Actions = {
           picks: matches + (offlinePicks.get(char) ?? 0)
         };
       }).sort((a, b) => b.winPct - a.winPct || b.wins - a.wins || b.matches - a.matches);
+      const stagePickRows = await db.select().from(schema.stagePicks);
+      const stageCounts = new Map(stagePickRows.map((r) => [r.stage, Number(r.picks)]));
+      const onlineStageRows = await db.all(sql`
+        SELECT arena, COUNT(*) AS n FROM online_results
+        WHERE arena IS NOT NULL GROUP BY arena
+      `);
+      for (const r of onlineStageRows) {
+        stageCounts.set(r.arena, (stageCounts.get(r.arena) ?? 0) + Number(r.n));
+      }
+      const stages = STAGE_PICK_IDS.map((stage) => ({ stage, picks: stageCounts.get(stage) ?? 0 })).sort((a, b) => b.picks - a.picks);
       return {
         totalMatches: Number(total[0]?.n ?? 0),
         totalPicks: chars.reduce((sum, c) => sum + c.picks, 0),
-        chars
+        chars,
+        totalStagePicks: stages.reduce((sum, s) => sum + s.picks, 0),
+        stages
       };
     }
   }),
@@ -1908,7 +1962,7 @@ var Actions = {
     request: z.object({
       name: z.string().trim().min(1).max(18),
       char: z.enum(CHARS),
-      totalMs: z.number().int().min(30000).max(3600000)
+      totalMs: z.number().int().min(5000).max(7200000)
     }),
     response: z.object({
       position: z.number().int(),
@@ -1916,12 +1970,18 @@ var Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db();
-      await db.insert(schema.storyRecords).values({
-        name: args.name,
-        char: args.char,
-        totalMs: args.totalMs,
-        createdAt: Date.now()
-      });
+      const existing = await db.all(sql`
+        SELECT COUNT(*) AS n FROM story_records
+        WHERE name = ${args.name} AND char = ${args.char} AND total_ms = ${args.totalMs}
+      `);
+      if (Number(existing[0]?.n ?? 0) === 0) {
+        await db.insert(schema.storyRecords).values({
+          name: args.name,
+          char: args.char,
+          totalMs: args.totalMs,
+          createdAt: Date.now()
+        });
+      }
       const faster = await db.all(sql`
         SELECT COUNT(*) AS n FROM story_records WHERE total_ms < ${args.totalMs}
       `);
@@ -1993,7 +2053,7 @@ var Actions = {
   })
 };
 
-// online-v920-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v950-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = { db: () => db, invalidateQueries: () => {} };
