@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// online-v960-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v970-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// online-v960-build/stubs.ts
+// workspace/queen-of-fadas-hosting/online-v970-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -205,7 +205,7 @@ function makeDb() {
   };
 }
 
-// online-v960-build/actions.ts
+// workspace/queen-of-fadas-hosting/online-v970-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "caos"];
 var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval"];
@@ -349,7 +349,8 @@ var snapSchema = z.object({
   crouch: z.boolean(),
   block: z.boolean(),
   at: z.number(),
-  seq: z.number().int().optional()
+  seq: z.number().int().optional(),
+  combo: z.number().int().min(0).max(999).optional()
 });
 var rtcSchema = z.object({
   v: z.number().int(),
@@ -1143,10 +1144,19 @@ function rankingChecksum(s) {
   }
   return h.toString(16).padStart(8, "0");
 }
-function requireRankingOwner(ctx) {
-  if (ctx.viewer && !ctx.viewer.isOwner) {
-    throw new Error("Só o dono do jogo pode gerar ou restaurar a cópia do ranking.");
+function requireRankingOwner(ctx, adminToken) {
+  if (ctx.viewer?.isOwner)
+    return;
+  const expected = ctx.rankingAdminToken;
+  if (typeof expected === "string" && expected.length >= 8 && typeof adminToken === "string" && adminToken.length === expected.length) {
+    let diff = 0;
+    for (let i = 0;i < expected.length; i++) {
+      diff |= expected.charCodeAt(i) ^ adminToken.charCodeAt(i);
+    }
+    if (diff === 0)
+      return;
   }
+  throw new Error("Só o dono do jogo pode gerar ou restaurar a cópia do ranking. Confira a senha do dono e tente de novo.");
 }
 var Actions = {
   createRoom: defineAction({
@@ -1587,7 +1597,8 @@ var Actions = {
           state.lastHitAt[you][hit.type] = now;
           state.meter[you] = Math.max(0, (state.meter[you] ?? 0) - atk.cost);
           const foeFrozen = (state.frozenUntil[foe] ?? 0) > now;
-          const blocking = !foeFrozen && foeSnap?.block === true && (foeSnap?.y ?? 0) < 10;
+          const foeTrapped = (state.trappedUntil?.[foe] ?? 0) > now;
+          const blocking = !foeFrozen && !foeTrapped && foeSnap?.block === true && (foeSnap?.y ?? 0) < 10;
           const lowBeatsStand = (hit.type === "lk" || hit.type === "sweep") && foeSnap?.crouch === false;
           const overheadBeatsCrouch = hit.type === "hk3" && foeSnap?.crouch === true;
           const blocked = !followUpMagic && !atk.chip && blocking && !lowBeatsStand && !overheadBeatsCrouch;
@@ -1663,6 +1674,11 @@ var Actions = {
           if (foeFrozen && HEAVY.has(hit.type) && !blocked) {
             dmg += 6;
             state.frozenUntil[foe] = 0;
+          }
+          if (!blocked && ["rushHit", "kiss", "vineBite", "chaosParalyze", "chaosMaxHit", "stormHit"].includes(hit.type)) {
+            state.frozenUntil[foe] = 0;
+            if (state.trappedUntil)
+              state.trappedUntil[foe] = 0;
           }
           if (hit.type === "freeze" && !blocked && !followUpMagic && !foeFrozen) {
             state.frozenUntil[foe] = now + 3000;
@@ -2064,10 +2080,10 @@ var Actions = {
   }),
   exportRanking: defineAction({
     description: "Exporta uma cópia completa do ranking (partidas online, tempos da História, escolhas de personagem e de cenário) para guardar antes de atualizar o jogo e restaurar depois com importRanking, sem perder os registros.",
-    request: z.object({}),
+    request: z.object({ adminToken: z.string().max(200).optional() }),
     response: z.object({ snapshot: rankingSnapshotSchema }),
-    async handler(ctx) {
-      requireRankingOwner(ctx);
+    async handler(ctx, args) {
+      requireRankingOwner(ctx, args.adminToken);
       const db = ctx.db();
       const [matches, story, charPicks, stagePicks] = await Promise.all([
         db.select().from(schema.onlineResults),
@@ -2108,7 +2124,10 @@ var Actions = {
   }),
   importRanking: defineAction({
     description: "Restaura uma cópia do ranking exportada com exportRanking, mesclando com os registros atuais: nada é apagado nem duplicado, então pode restaurar depois de atualizar o jogo (e até repetir a restauração) sem perder o ranking.",
-    request: z.object({ snapshot: rankingSnapshotSchema }),
+    request: z.object({
+      snapshot: rankingSnapshotSchema,
+      adminToken: z.string().max(200).optional()
+    }),
     response: z.object({
       ok: z.literal(true),
       addedMatches: z.number().int(),
@@ -2117,7 +2136,7 @@ var Actions = {
       totalStoryRecords: z.number().int()
     }),
     async handler(ctx, args) {
-      requireRankingOwner(ctx);
+      requireRankingOwner(ctx, args.adminToken);
       const snap = args.snapshot;
       if (rankingChecksum(snap) !== snap.checksum) {
         throw new Error("Essa cópia do ranking está incompleta ou foi alterada. Copie o código inteiro de novo e tente outra vez.");
@@ -2226,12 +2245,182 @@ var Actions = {
   })
 };
 
-// online-v960-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v970-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
-var ctx = { db: () => db, invalidateQueries: () => {} };
-schema.charPicks.__rows.push({ char: "maik", picks: 1, updatedAt: Date.now() });
-schema.stagePicks.__rows.push({ stage: "suzano", picks: 1, updatedAt: Date.now() });
+var ctx = {
+  db: () => db,
+  invalidateQueries: () => {},
+  rankingAdminToken: process.env.RANKING_ADMIN_TOKEN || undefined
+};
+var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [], charPicks: [{ char: "maik", picks: 1 }], stagePicks: [{ stage: "suzano", picks: 1 }], exportedAt: 1798222510094, checksum: "79a8db9a" };
+var DATABASE_URL = process.env.DATABASE_URL || process.env.NEON_DATABASE_URL || "";
+var rankingStatus = {
+  persistence: DATABASE_URL ? "neon" : "memory",
+  loaded: !DATABASE_URL,
+  dirty: false,
+  lastSavedAt: null,
+  lastError: null
+};
+function rankingState() {
+  return {
+    version: 1,
+    onlineResults: schema.onlineResults.__rows,
+    storyRecords: schema.storyRecords.__rows,
+    charPicks: schema.charPicks.__rows,
+    stagePicks: schema.stagePicks.__rows
+  };
+}
+function rankingFingerprint() {
+  const sum = (rows) => rows.reduce((a, r) => a + (Number(r.picks) || 0), 0);
+  return [
+    schema.onlineResults.__rows.length,
+    schema.storyRecords.__rows.length,
+    schema.charPicks.__rows.length,
+    sum(schema.charPicks.__rows),
+    schema.stagePicks.__rows.length,
+    sum(schema.stagePicks.__rows)
+  ].join("|");
+}
+function mergeRanking(snap) {
+  if (!snap || typeof snap !== "object")
+    return false;
+  let changed = false;
+  const knownMatches = new Set(schema.onlineResults.__rows.map((r) => r.matchKey));
+  for (const m of snap.onlineResults ?? []) {
+    if (!m?.matchKey || knownMatches.has(m.matchKey))
+      continue;
+    knownMatches.add(m.matchKey);
+    schema.onlineResults.__rows.push({ ...m });
+    changed = true;
+  }
+  const storyKey = (r) => `${r.name}|${r.char}|${r.totalMs}|${r.createdAt}`;
+  const knownStory = new Set(schema.storyRecords.__rows.map(storyKey));
+  for (const rec of snap.storyRecords ?? []) {
+    if (!rec?.name || knownStory.has(storyKey(rec)))
+      continue;
+    knownStory.add(storyKey(rec));
+    schema.storyRecords.__rows.push({ ...rec });
+    changed = true;
+  }
+  const mergePicks = (rows, picks, key) => {
+    for (const p of picks ?? []) {
+      if (!p?.[key])
+        continue;
+      const current = rows.find((r) => r[key] === p[key]);
+      if (!current) {
+        rows.push({ [key]: p[key], picks: Number(p.picks) || 0, updatedAt: Date.now() });
+        changed = true;
+      } else if ((Number(p.picks) || 0) > (Number(current.picks) || 0)) {
+        current.picks = Number(p.picks);
+        current.updatedAt = Date.now();
+        changed = true;
+      }
+    }
+  };
+  mergePicks(schema.charPicks.__rows, snap.charPicks, "char");
+  mergePicks(schema.stagePicks.__rows, snap.stagePicks, "stage");
+  return changed;
+}
+function sanitizeError(e) {
+  let msg = String(e?.message || e || "erro desconhecido");
+  if (DATABASE_URL)
+    msg = msg.split(DATABASE_URL).join("[DATABASE_URL]");
+  msg = msg.replace(/postgres(?:ql)?:\/\/[^\s"']+/gi, "[connection string]");
+  return msg.slice(0, 300);
+}
+async function neonSql(query, params = []) {
+  const host = new URL(DATABASE_URL).host;
+  const ctrl = new AbortController;
+  const timer = setTimeout(() => ctrl.abort(), 1e4);
+  try {
+    const res = await fetch(`https://${host}/sql`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Neon-Connection-String": DATABASE_URL
+      },
+      body: JSON.stringify({ query, params }),
+      signal: ctrl.signal
+    });
+    const text = await res.text();
+    if (!res.ok)
+      throw new Error(`Neon HTTP ${res.status}: ${text.slice(0, 200)}`);
+    const body = JSON.parse(text);
+    return body.rows ?? [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function initRanking() {
+  if (!DATABASE_URL) {
+    mergeRanking(RANKING_SEED);
+    console.log("Ranking em memória (sem DATABASE_URL):", rankingFingerprint());
+    return;
+  }
+  try {
+    await neonSql("CREATE TABLE IF NOT EXISTS queen_ranking_state (" + "id text PRIMARY KEY, data jsonb NOT NULL, " + "updated_at timestamptz NOT NULL DEFAULT now())");
+    const rows = await neonSql("SELECT data FROM queen_ranking_state WHERE id = $1", ["ranking"]);
+    const stored = rows[0]?.data;
+    mergeRanking(typeof stored === "string" ? JSON.parse(stored) : stored);
+    const seedChanged = mergeRanking(RANKING_SEED);
+    rankingStatus.loaded = true;
+    rankingStatus.lastError = null;
+    console.log("Ranking carregado do Neon:", schema.onlineResults.__rows.length, "partidas,", schema.storyRecords.__rows.length, "tempos da História");
+    if (!stored || seedChanged)
+      await doPersist();
+  } catch (e) {
+    rankingStatus.loaded = false;
+    rankingStatus.lastError = sanitizeError(e);
+    mergeRanking(RANKING_SEED);
+    console.error("Neon indisponível na subida (ranking NÃO será sobrescrito):", rankingStatus.lastError);
+  }
+}
+async function doPersist() {
+  if (!DATABASE_URL)
+    return;
+  {
+    if (!rankingStatus.loaded) {
+      await initRanking();
+      if (!rankingStatus.loaded) {
+        rankingStatus.dirty = true;
+        return;
+      }
+    }
+    try {
+      await neonSql("INSERT INTO queen_ranking_state (id, data, updated_at) VALUES ($1, $2::jsonb, now()) " + "ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()", ["ranking", JSON.stringify(rankingState())]);
+      rankingStatus.dirty = false;
+      rankingStatus.lastSavedAt = Date.now();
+      rankingStatus.lastError = null;
+    } catch (e) {
+      rankingStatus.dirty = true;
+      rankingStatus.lastError = sanitizeError(e);
+      console.error("Falha ao salvar ranking no Neon (tentará de novo):", rankingStatus.lastError);
+    }
+  }
+}
+var persistChain = Promise.resolve();
+function persistRanking() {
+  if (!DATABASE_URL)
+    return Promise.resolve();
+  persistChain = persistChain.then(doPersist, doPersist);
+  return persistChain;
+}
+setInterval(() => {
+  if (rankingStatus.dirty)
+    persistRanking();
+}, 20000).unref?.();
+var shuttingDown = false;
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.on(signal, () => {
+    if (shuttingDown)
+      return;
+    shuttingDown = true;
+    const done = () => process.exit(0);
+    setTimeout(done, 5000).unref?.();
+    persistRanking().then(done, done);
+  });
+}
 function loadHtml() {
   const files = fs.readdirSync(process.cwd());
   const groups = new Map;
@@ -2265,8 +2454,14 @@ var HTML_MD5 = crypto.createHash("md5").update(HTML).digest("hex");
 var HTML_ETAG = '"' + HTML_MD5 + '"';
 var HTML_GZ = zlib.gzipSync(HTML);
 console.log("HTML md5", HTML_MD5, "gzip", HTML_GZ.length, "bytes");
+var CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+  "Access-Control-Allow-Headers": "content-type, x-request-id",
+  "Access-Control-Max-Age": "86400"
+};
 var json = (res, o, c = 200) => {
-  res.writeHead(c, { "Content-Type": "application/json" });
+  res.writeHead(c, { "Content-Type": "application/json", ...CORS_HEADERS });
   res.end(JSON.stringify(o));
 };
 var readBody = (req) => new Promise((resolve) => {
@@ -2274,9 +2469,13 @@ var readBody = (req) => new Promise((resolve) => {
   req.on("data", (c) => d += c);
   req.on("end", () => resolve(d));
 });
-http.createServer(async (req, res) => {
+var server = http.createServer(async (req, res) => {
   const u = new URL(req.url, "http://x");
   const p = u.pathname;
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, CORS_HEADERS);
+    return res.end();
+  }
   if (p === "/health")
     return json(res, {
       ok: true,
@@ -2285,7 +2484,18 @@ http.createServer(async (req, res) => {
       md5: HTML_MD5,
       parts: loaded.parts,
       rooms: schema.rooms.__rows.length,
-      tournaments: schema.tournaments.__rows.length
+      tournaments: schema.tournaments.__rows.length,
+      ranking: {
+        persistence: rankingStatus.persistence,
+        loaded: rankingStatus.loaded,
+        dirty: rankingStatus.dirty,
+        lastSavedAt: rankingStatus.lastSavedAt,
+        lastError: rankingStatus.lastError,
+        matches: schema.onlineResults.__rows.length,
+        storyRecords: schema.storyRecords.__rows.length,
+        charPicks: schema.charPicks.__rows.reduce((a, r) => a + (Number(r.picks) || 0), 0),
+        stagePicks: schema.stagePicks.__rows.reduce((a, r) => a + (Number(r.picks) || 0), 0)
+      }
     });
   if (req.method === "POST" && p === "/actions") {
     try {
@@ -2293,7 +2503,10 @@ http.createServer(async (req, res) => {
       const def = Actions[action];
       if (!def)
         return json(res, { error: "Ação desconhecida: " + action }, 400);
+      const before = rankingFingerprint();
       const data = await def.handler(ctx, args ?? {});
+      if (rankingFingerprint() !== before)
+        await persistRanking();
       return json(res, { data });
     } catch (e) {
       return json(res, { error: e?.message || "Erro no servidor." }, 400);
@@ -2319,7 +2532,8 @@ http.createServer(async (req, res) => {
     });
     res.end(HTML);
   }
-}).listen(PORT, () => console.log("Queen of Fadas online em", PORT));
+});
+initRanking().then(() => server.listen(PORT, () => console.log("Queen of Fadas online em", PORT)));
 
 EOF
 CMD ["node","server.js"]
