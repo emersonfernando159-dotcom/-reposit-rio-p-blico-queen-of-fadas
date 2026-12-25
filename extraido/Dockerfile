@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// workspace/queen-of-fadas-hosting/online-v970-build/main.ts
+// online-v980-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// workspace/queen-of-fadas-hosting/online-v970-build/stubs.ts
+// online-v980-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -205,7 +205,7 @@ function makeDb() {
   };
 }
 
-// workspace/queen-of-fadas-hosting/online-v970-build/actions.ts
+// online-v980-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "caos"];
 var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval"];
@@ -1516,6 +1516,8 @@ var Actions = {
       let changed = true;
       if (row.phase === "fight" && now >= state.roundStartAt) {
         for (const hitType of args.hits) {
+          if ((state.hp[you] ?? 0) <= 0 || (state.hp[foe] ?? 0) <= 0)
+            break;
           const hit = { type: hitType };
           const atk = ATTACKS[hit.type];
           if (!atk)
@@ -1607,7 +1609,7 @@ var Actions = {
             if (blocked) {
               state.chainCount[you] = 0;
             } else {
-              const pos = now - (state.chainAt[you] ?? 0) <= 2200 ? state.chainCount[you] ?? 0 : 0;
+              const pos = now - (state.chainAt[you] ?? 0) <= 1300 ? state.chainCount[you] ?? 0 : 0;
               baseDmg = atk.dmg * (COMBO_SCALING[Math.min(pos, 5)] ?? 0.45);
               state.chainCount[you] = pos + 1;
               state.chainAt[you] = now;
@@ -1620,7 +1622,7 @@ var Actions = {
             if (blocked) {
               state.physCount[you] = 0;
             } else {
-              const pos = now - (state.physAt[you] ?? 0) <= 1900 ? state.physCount[you] ?? 0 : 0;
+              const pos = now - (state.physAt[you] ?? 0) <= 1300 ? state.physCount[you] ?? 0 : 0;
               if (!CHAIN.has(hit.type) && pos > 0) {
                 baseDmg = atk.dmg * (COMBO_SCALING[Math.min(pos, 5)] ?? 0.45);
               }
@@ -1681,7 +1683,7 @@ var Actions = {
               state.trappedUntil[foe] = 0;
           }
           if (hit.type === "freeze" && !blocked && !followUpMagic && !foeFrozen) {
-            state.frozenUntil[foe] = now + 3000;
+            state.frozenUntil[foe] = now + 2000;
           }
           if (hit.type === "whirlwind" && !blocked) {
             state.protectedUntil[foe] = Math.max(state.protectedUntil[foe] ?? 0, now + 1500);
@@ -2245,7 +2247,7 @@ var Actions = {
   })
 };
 
-// workspace/queen-of-fadas-hosting/online-v970-build/main.ts
+// online-v980-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = {
@@ -2253,7 +2255,7 @@ var ctx = {
   invalidateQueries: () => {},
   rankingAdminToken: process.env.RANKING_ADMIN_TOKEN || undefined
 };
-var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [], charPicks: [{ char: "maik", picks: 1 }], stagePicks: [{ stage: "suzano", picks: 1 }], exportedAt: 1798222510094, checksum: "79a8db9a" };
+var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [], charPicks: [{ char: "maik", picks: 1 }, { char: "mathrussa", picks: 6 }], stagePicks: [{ stage: "trono", picks: 2 }, { stage: "rua", picks: 1 }, { stage: "bar", picks: 1 }, { stage: "halloween", picks: 1 }, { stage: "suzano", picks: 1 }, { stage: "vila", picks: 1 }], exportedAt: 1798225079039, checksum: "f15a891e" };
 var DATABASE_URL = process.env.DATABASE_URL || process.env.NEON_DATABASE_URL || "";
 var rankingStatus = {
   persistence: DATABASE_URL ? "neon" : "memory",
