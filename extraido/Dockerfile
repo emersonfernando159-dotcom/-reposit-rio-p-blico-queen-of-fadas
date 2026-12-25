@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// workspace/queen-of-fadas-hosting/online-v1020-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v1040-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// workspace/queen-of-fadas-hosting/online-v1020-build/stubs.ts
+// workspace/queen-of-fadas-hosting/online-v1040-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -205,7 +205,7 @@ function makeDb() {
   };
 }
 
-// workspace/queen-of-fadas-hosting/online-v1020-build/actions.ts
+// workspace/queen-of-fadas-hosting/online-v1040-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "fasha", "caos"];
 var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "floresta", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval", "floresta"];
@@ -258,8 +258,8 @@ var ATTACKS = {
   stormBlock: { dmg: 1, cooldown: 300, range: 1e5, cost: 0, chip: true },
   stormReflect: { dmg: 16, cooldown: 3000, range: 1e5, cost: 0 },
   crystalPath: { dmg: 12, cooldown: 1400, range: 1e5, cost: 0 },
-  pillar: { dmg: 11, cooldown: 2200, range: 1e5, cost: 0 },
-  pillarBlock: { dmg: 1, cooldown: 2200, range: 1e5, cost: 0, chip: true },
+  pillar: { dmg: 11, cooldown: 240, range: 1e5, cost: 0 },
+  pillarBlock: { dmg: 1, cooldown: 240, range: 1e5, cost: 0, chip: true },
   laserStart: { dmg: 0, cooldown: 3000, range: 1e5, cost: 100 },
   laserHit: { dmg: 24, cooldown: 3000, range: 1e5, cost: 0 },
   laserBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
@@ -1548,6 +1548,14 @@ var Actions = {
             continue;
           if ((state.meter[you] ?? 0) < atk.cost)
             continue;
+          let pillarChainNext = 0;
+          if (hit.type === "pillar" || hit.type === "pillarBlock") {
+            const chainAt = state.lastHitAt[you]?.pillarChainAt ?? 0;
+            const chainCount = state.lastHitAt[you]?.pillarChainCount ?? 0;
+            if (chainCount >= 3 && now - chainAt < 2600)
+              continue;
+            pillarChainNext = now - chainAt > 2100 || chainCount >= 3 ? 1 : chainCount + 1;
+          }
           if ((state.frozenUntil[you] ?? 0) > now && hit.type !== "rain" && hit.type !== "rainBlock" && hit.type !== "thorn" && hit.type !== "thornBlock")
             continue;
           if ((state.trappedUntil?.[you] ?? 0) > now && hit.type !== "thorn" && hit.type !== "thornBlock")
@@ -1630,6 +1638,10 @@ var Actions = {
           if (!state.lastHitAt[you])
             state.lastHitAt[you] = {};
           state.lastHitAt[you][hit.type] = now;
+          if (pillarChainNext > 0) {
+            state.lastHitAt[you].pillarChainCount = pillarChainNext;
+            state.lastHitAt[you].pillarChainAt = now;
+          }
           state.meter[you] = Math.max(0, (state.meter[you] ?? 0) - atk.cost);
           const foeFrozen = (state.frozenUntil[foe] ?? 0) > now;
           const foeTrapped = (state.trappedUntil?.[foe] ?? 0) > now || (state.paralyzedUntil?.[foe] ?? 0) > now;
@@ -2288,7 +2300,7 @@ var Actions = {
   })
 };
 
-// workspace/queen-of-fadas-hosting/online-v1020-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v1040-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = {
@@ -2296,7 +2308,7 @@ var ctx = {
   invalidateQueries: () => {},
   rankingAdminToken: process.env.RANKING_ADMIN_TOKEN || undefined
 };
-var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [], charPicks: [{ char: "maik", picks: 8 }, { char: "mathrussa", picks: 11 }, { char: "fasha", picks: 1 }], stagePicks: [{ stage: "academia", picks: 4 }, { stage: "bar", picks: 3 }, { stage: "halloween", picks: 3 }, { stage: "trono", picks: 3 }, { stage: "suzano", picks: 2 }, { stage: "rua", picks: 1 }, { stage: "praia", picks: 1 }, { stage: "vila", picks: 1 }, { stage: "carnaval", picks: 1 }, { stage: "floresta", picks: 1 }], exportedAt: 1798232982129, checksum: "55ec7ed2" };
+var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [], charPicks: [{ char: "maik", picks: 8 }, { char: "mathrussa", picks: 11 }, { char: "fasha", picks: 2 }], stagePicks: [{ stage: "academia", picks: 4 }, { stage: "bar", picks: 3 }, { stage: "halloween", picks: 3 }, { stage: "trono", picks: 3 }, { stage: "suzano", picks: 2 }, { stage: "floresta", picks: 2 }, { stage: "rua", picks: 1 }, { stage: "praia", picks: 1 }, { stage: "vila", picks: 1 }, { stage: "carnaval", picks: 1 }], exportedAt: 1798235808988, checksum: "125bd066" };
 var DATABASE_URL = process.env.DATABASE_URL || process.env.NEON_DATABASE_URL || "";
 var rankingStatus = {
   persistence: DATABASE_URL ? "neon" : "memory",
