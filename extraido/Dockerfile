@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// online-v900-build/main.ts
+// online-v920-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// online-v900-build/stubs.ts
+// online-v920-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -39,7 +39,8 @@ var schema = {
   tournaments: table("tournaments", ["code", "phase", "state", "createdAt", "updatedAt"]),
   onlineResults: table("onlineResults", ["matchKey", "p1Char", "p2Char", "winnerChar", "winnerSide", "createdAt"]),
   matchQueue: table("matchQueue", ["playerId", "name", "roomCode", "createdAt", "seenAt", "proposalWith", "proposalAt", "accepted", "declined", "notice"]),
-  storyRecords: table("storyRecords", ["id", "name", "char", "totalMs", "createdAt"])
+  storyRecords: table("storyRecords", ["id", "name", "char", "totalMs", "createdAt"]),
+  charPicks: table("charPicks", ["char", "picks", "updatedAt"])
 };
 function makeDb() {
   return {
@@ -104,10 +105,24 @@ function makeDb() {
               tbl.__rows.push({ ...v });
             }
           };
-          const pk0 = tbl.__name === "onlineResults" ? "matchKey" : tbl.__name === "matchQueue" ? "playerId" : "code";
-          if (tbl.__name !== "onlineResults" || !tbl.__rows.some((r) => r[pk0] === v[pk0]))
+          const pk0 = tbl.__name === "onlineResults" ? "matchKey" : tbl.__name === "matchQueue" ? "playerId" : tbl.__name === "charPicks" ? "char" : "code";
+          const existing0 = tbl.__rows.find((r) => r[pk0] === v[pk0]);
+          if (!existing0 || tbl.__name !== "onlineResults" && tbl.__name !== "charPicks")
             doInsert();
           return {
+            onConflictDoUpdate(opts) {
+              if (existing0) {
+                for (const k of Object.keys(opts.set)) {
+                  const val = opts.set[k];
+                  if (typeof val === "string" && /\+ 1/.test(val))
+                    existing0[k] = (existing0[k] ?? 0) + 1;
+                  else
+                    existing0[k] = val;
+                }
+              } else
+                doInsert();
+              return Promise.resolve();
+            },
             onConflictDoNothing() {
               const pk = tbl.__name === "onlineResults" ? "matchKey" : tbl.__name === "matchQueue" ? "playerId" : "code";
               if (!tbl.__rows.some((r) => r[pk] === v[pk]))
@@ -182,7 +197,7 @@ function makeDb() {
   };
 }
 
-// online-v900-build/actions.ts
+// online-v920-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "caos"];
 var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval"];
@@ -1364,7 +1379,7 @@ var Actions = {
         fresh.arena = resolveArena(state.stage);
         fresh.matchUid = makeMatchUid();
         fresh.dialoguePending = true;
-        fresh.roundStartAt = Date.now() + 11000;
+        fresh.roundStartAt = Date.now() + 16000;
         await saveRoom(ctx, row, fresh, { ...patch, phase: "fight" });
         return view(row, fresh, you, Date.now());
       }
@@ -1824,16 +1839,34 @@ var Actions = {
       return { ok: true };
     }
   }),
+  reportPick: defineAction({
+    description: "Contabiliza uma escolha de personagem nos modos off-line (História, Arcade, Versus, Treino) no ranking de mais escolhidos, somando todos os aparelhos.",
+    request: z.object({ char: z.enum(CHARS) }),
+    response: z.object({ ok: z.literal(true), picks: z.number().int() }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const now = Date.now();
+      await db.insert(schema.charPicks).values({ char: args.char, picks: 1, updatedAt: now }).onConflictDoUpdate({
+        target: schema.charPicks.char,
+        set: { picks: sql`${schema.charPicks.picks} + 1`, updatedAt: now }
+      });
+      const rows = await db.select().from(schema.charPicks).where(eq(schema.charPicks.char, args.char)).limit(1);
+      ctx.invalidateQueries();
+      return { ok: true, picks: Number(rows[0]?.picks ?? 1) };
+    }
+  }),
   getRanking: defineAction({
-    description: "Ranking online por personagem: partidas, vitórias e % de vitórias, só de partidas online concluídas (1v1, busca rápida e campeonato).",
+    description: "Ranking por personagem: partidas online, vitórias e % de vitórias (só partidas online concluídas) e total de escolhas somando online e modos off-line de todos os aparelhos.",
     request: z.object({}),
     response: z.object({
       totalMatches: z.number().int(),
+      totalPicks: z.number().int(),
       chars: z.array(z.object({
         char: z.string(),
         matches: z.number().int(),
         wins: z.number().int(),
-        winPct: z.number()
+        winPct: z.number(),
+        picks: z.number().int()
       }))
     }),
     async handler(ctx) {
@@ -1848,6 +1881,8 @@ var Actions = {
         ) GROUP BY char
       `);
       const total = await db.all(sql`SELECT COUNT(*) AS n FROM online_results`);
+      const pickRows = await db.select().from(schema.charPicks);
+      const offlinePicks = new Map(pickRows.map((r) => [r.char, Number(r.picks)]));
       const byChar = new Map(rows.map((r) => [r.char, r]));
       const chars = CHARS.map((char) => {
         const r = byChar.get(char);
@@ -1857,10 +1892,15 @@ var Actions = {
           char,
           matches,
           wins,
-          winPct: matches > 0 ? Math.round(wins / matches * 1000) / 10 : 0
+          winPct: matches > 0 ? Math.round(wins / matches * 1000) / 10 : 0,
+          picks: matches + (offlinePicks.get(char) ?? 0)
         };
       }).sort((a, b) => b.winPct - a.winPct || b.wins - a.wins || b.matches - a.matches);
-      return { totalMatches: Number(total[0]?.n ?? 0), chars };
+      return {
+        totalMatches: Number(total[0]?.n ?? 0),
+        totalPicks: chars.reduce((sum, c) => sum + c.picks, 0),
+        chars
+      };
     }
   }),
   submitStoryRecord: defineAction({
@@ -1953,7 +1993,7 @@ var Actions = {
   })
 };
 
-// online-v900-build/main.ts
+// online-v920-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = { db: () => db, invalidateQueries: () => {} };
