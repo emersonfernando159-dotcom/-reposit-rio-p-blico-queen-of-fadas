@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// workspace/queen-of-fadas-hosting/online-v1040-build/main.ts
+// online-v1060-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// workspace/queen-of-fadas-hosting/online-v1040-build/stubs.ts
+// online-v1060-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -178,6 +178,10 @@ function makeDb() {
     all(query) {
       if (/FROM story_records/.test(query)) {
         const srows = schema.storyRecords.__rows;
+        const dup = query.match(/WHERE name = (.+) AND char = (\S+) AND total_ms = (\d+)/);
+        if (dup) {
+          return [{ n: srows.filter((r) => r.name === dup[1] && r.char === dup[2] && Number(r.totalMs) === Number(dup[3])).length }];
+        }
         const m = query.match(/total_ms < (\d+)/);
         return [{ n: m ? srows.filter((r) => r.totalMs < Number(m[1])).length : srows.length }];
       }
@@ -205,7 +209,7 @@ function makeDb() {
   };
 }
 
-// workspace/queen-of-fadas-hosting/online-v1040-build/actions.ts
+// online-v1060-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "fasha", "caos"];
 var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "floresta", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval", "floresta"];
@@ -1648,7 +1652,7 @@ var Actions = {
           const blocking = !foeFrozen && !foeTrapped && foeSnap?.block === true && (foeSnap?.y ?? 0) < 10;
           const lowBeatsStand = (hit.type === "lk" || hit.type === "sweep") && foeSnap?.crouch === false;
           const overheadBeatsCrouch = hit.type === "hk3" && foeSnap?.crouch === true;
-          const blocked = !followUpMagic && !atk.chip && blocking && !lowBeatsStand && !overheadBeatsCrouch && hit.type !== "slimePoison";
+          const blocked = !followUpMagic && !atk.chip && blocking && !lowBeatsStand && !overheadBeatsCrouch && hit.type !== "slimePoison" && hit.type !== "fashaBeam";
           let baseDmg = atk.dmg;
           if (CHAIN.has(hit.type)) {
             if (blocked) {
@@ -2083,26 +2087,23 @@ var Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db();
-      const existing = await db.all(sql`
-        SELECT COUNT(*) AS n FROM story_records
-        WHERE name = ${args.name} AND char = ${args.char} AND total_ms = ${args.totalMs}
-      `);
-      if (Number(existing[0]?.n ?? 0) === 0) {
+      const rows = await db.select().from(schema.storyRecords);
+      const alreadyThere = rows.some((r) => r.name === args.name && r.char === args.char && Number(r.totalMs) === args.totalMs);
+      let total = rows.length;
+      if (!alreadyThere) {
         await db.insert(schema.storyRecords).values({
           name: args.name,
           char: args.char,
           totalMs: args.totalMs,
           createdAt: Date.now()
         });
+        total += 1;
       }
-      const faster = await db.all(sql`
-        SELECT COUNT(*) AS n FROM story_records WHERE total_ms < ${args.totalMs}
-      `);
-      const total = await db.all(sql`SELECT COUNT(*) AS n FROM story_records`);
+      const faster = rows.filter((r) => Number(r.totalMs) < args.totalMs).length;
       ctx.invalidateQueries();
       return {
-        position: Number(faster[0]?.n ?? 0) + 1,
-        total: Number(total[0]?.n ?? 0)
+        position: faster + 1,
+        total
       };
     }
   }),
@@ -2300,7 +2301,7 @@ var Actions = {
   })
 };
 
-// workspace/queen-of-fadas-hosting/online-v1040-build/main.ts
+// online-v1060-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = {
@@ -2308,7 +2309,7 @@ var ctx = {
   invalidateQueries: () => {},
   rankingAdminToken: process.env.RANKING_ADMIN_TOKEN || undefined
 };
-var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [], charPicks: [{ char: "maik", picks: 8 }, { char: "mathrussa", picks: 11 }, { char: "fasha", picks: 2 }], stagePicks: [{ stage: "academia", picks: 4 }, { stage: "bar", picks: 3 }, { stage: "halloween", picks: 3 }, { stage: "trono", picks: 3 }, { stage: "suzano", picks: 2 }, { stage: "floresta", picks: 2 }, { stage: "rua", picks: 1 }, { stage: "praia", picks: 1 }, { stage: "vila", picks: 1 }, { stage: "carnaval", picks: 1 }], exportedAt: 1798235808988, checksum: "125bd066" };
+var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [{ name: "Ems", char: "imperatriz", totalMs: 716474, createdAt: 1798243389572 }], charPicks: [{ char: "imperatriz", picks: 18 }, { char: "maik", picks: 16 }, { char: "mathrussa", picks: 11 }, { char: "renee", picks: 2 }, { char: "fasha", picks: 14 }], stagePicks: [{ stage: "trono", picks: 16 }, { stage: "floresta", picks: 16 }, { stage: "bar", picks: 5 }, { stage: "suzano", picks: 5 }, { stage: "academia", picks: 5 }, { stage: "praia", picks: 4 }, { stage: "carnaval", picks: 4 }, { stage: "halloween", picks: 3 }, { stage: "rua", picks: 2 }, { stage: "vila", picks: 1 }], exportedAt: 1798254238012, checksum: "99513496" };
 var DATABASE_URL = process.env.DATABASE_URL || process.env.NEON_DATABASE_URL || "";
 var rankingStatus = {
   persistence: DATABASE_URL ? "neon" : "memory",
