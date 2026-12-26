@@ -2,14 +2,14 @@ FROM node:20-alpine
 WORKDIR /app
 COPY . .
 RUN cat > server.js <<'EOF'
-// online-v1060-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v1070-build/main.ts
 import * as http from "http";
 import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 import * as crypto from "crypto";
 
-// online-v1060-build/stubs.ts
+// workspace/queen-of-fadas-hosting/online-v1070-build/stubs.ts
 var defineAction = (def) => def;
 var zProxy = new Proxy(function() {}, {
   get: (_t, prop) => {
@@ -209,7 +209,7 @@ function makeDb() {
   };
 }
 
-// online-v1060-build/actions.ts
+// workspace/queen-of-fadas-hosting/online-v1070-build/actions.ts
 var CHARS = ["imperatriz", "maik", "mathrussa", "murix", "renee", "neitan", "fasha", "caos"];
 var STAGE_CHOICES = ["rua", "bar", "halloween", "trono", "trono-caos", "suzano", "academia", "praia", "vila", "carnaval", "floresta", "random"];
 var STAGE_IDS = ["rua", "bar", "halloween", "trono", "suzano", "academia", "praia", "vila", "carnaval", "floresta"];
@@ -303,7 +303,7 @@ var ATTACKS = {
   verriBoomBlock: { dmg: 3, cooldown: 3000, range: 1e5, cost: 0, chip: true },
   fashaBeam: { dmg: 14, cooldown: 800, range: 1e5, cost: 0 },
   fashaBeamBlock: { dmg: 2, cooldown: 800, range: 1e5, cost: 0, chip: true },
-  fashaBirdMeter: { dmg: 0, cooldown: 400, range: 1e5, cost: 0 },
+  fashaBirdMeter: { dmg: 0, cooldown: 310, range: 1e5, cost: 0 },
   fashaParalyze: { dmg: 5, cooldown: 2400, range: 1e5, cost: 0 },
   fashaParalyzeBlock: { dmg: 1, cooldown: 2400, range: 1e5, cost: 0, chip: true }
 };
@@ -1632,6 +1632,9 @@ var Actions = {
             }
           }
           const foeSnap = state.snap[foe];
+          const GROUND_HITS = ["thorn", "thornBlock", "vineBite", "vineSpit", "vineBlock", "chaosMaxHit", "chaosMaxBoom", "chaosMaxBlock", "crystalPath", "whirlwindBlock"];
+          if (GROUND_HITS.includes(hit.type) && foeSnap && foeSnap.y >= 40 && !foeProtected && (state.frozenUntil[foe] ?? 0) <= now && (state.trappedUntil?.[foe] ?? 0) <= now && (state.paralyzedUntil?.[foe] ?? 0) <= now)
+            continue;
           if (foeSnap && !RANGED.has(hit.type)) {
             const dist = Math.abs(args.snap.x - foeSnap.x);
             if (dist > atk.range + 90)
@@ -2301,7 +2304,7 @@ var Actions = {
   })
 };
 
-// online-v1060-build/main.ts
+// workspace/queen-of-fadas-hosting/online-v1070-build/main.ts
 var PORT = process.env.PORT || 3000;
 var db = makeDb();
 var ctx = {
@@ -2309,7 +2312,7 @@ var ctx = {
   invalidateQueries: () => {},
   rankingAdminToken: process.env.RANKING_ADMIN_TOKEN || undefined
 };
-var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [{ name: "Ems", char: "imperatriz", totalMs: 716474, createdAt: 1798243389572 }], charPicks: [{ char: "imperatriz", picks: 18 }, { char: "maik", picks: 16 }, { char: "mathrussa", picks: 11 }, { char: "renee", picks: 2 }, { char: "fasha", picks: 14 }], stagePicks: [{ stage: "trono", picks: 16 }, { stage: "floresta", picks: 16 }, { stage: "bar", picks: 5 }, { stage: "suzano", picks: 5 }, { stage: "academia", picks: 5 }, { stage: "praia", picks: 4 }, { stage: "carnaval", picks: 4 }, { stage: "halloween", picks: 3 }, { stage: "rua", picks: 2 }, { stage: "vila", picks: 1 }], exportedAt: 1798254238012, checksum: "99513496" };
+var RANKING_SEED = { version: 1, onlineResults: [], storyRecords: [{ name: "Ems", char: "imperatriz", totalMs: 716474, createdAt: 1798243389572 }], charPicks: [{ char: "imperatriz", picks: 18 }, { char: "maik", picks: 16 }, { char: "mathrussa", picks: 11 }, { char: "renee", picks: 2 }, { char: "fasha", picks: 21 }, { char: "caos", picks: 1 }], stagePicks: [{ stage: "trono", picks: 17 }, { stage: "floresta", picks: 16 }, { stage: "bar", picks: 6 }, { stage: "carnaval", picks: 6 }, { stage: "suzano", picks: 5 }, { stage: "academia", picks: 5 }, { stage: "praia", picks: 5 }, { stage: "halloween", picks: 4 }, { stage: "rua", picks: 2 }, { stage: "vila", picks: 2 }, { stage: "trono-caos", picks: 1 }], exportedAt: 1798257584630, checksum: "0aa2dcfa" };
 var DATABASE_URL = process.env.DATABASE_URL || process.env.NEON_DATABASE_URL || "";
 var rankingStatus = {
   persistence: DATABASE_URL ? "neon" : "memory",
